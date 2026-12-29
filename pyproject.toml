@@ -32,6 +32,9 @@ dependencies = [
     "uvicorn>=0.34",
 ]
 
+[project.optional-dependencies]
+acoustic = ["torch>=2.2", "transformers>=4.44"]
+
 [project.urls]
 Homepage = "https://github.com/rsyue/phoneme-toolkit"
 Repository = "https://github.com/rsyue/phoneme-toolkit"
