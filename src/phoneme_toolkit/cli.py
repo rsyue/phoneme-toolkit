@@ -46,9 +46,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default=BackendName.FASTER_WHISPER,
         help="STT backend (default: faster-whisper).",
     )
-    tx.add_argument("--no-vad", action="store_true", help="Disable Silero VAD silence filtering.")
     tx.add_argument(
-        "--no-align", action="store_true", help="Disable RMS waveform boundary snapping."
+        "--no-vad",
+        action="store_true",
+        help="Disable voice activity silence filtering (faster-whisper only).",
+    )
+    tx.add_argument(
+        "--no-align",
+        action="store_true",
+        help="Disable energy-based word boundary snapping.",
     )
     tx.add_argument("--ipa", action="store_true", help="Include aligned IPA tokens in JSON.")
     tx.add_argument(

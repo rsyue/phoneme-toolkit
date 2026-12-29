@@ -246,11 +246,18 @@ def create_app(
     """Create the FastAPI application serving the local web studio and API."""
     factory: TranscriberFactory = transcriber_factory or create_transcriber
     store = AudioSessionStore()
-    cache: dict[tuple[BackendName, WhisperModelSize, str, str], TranscriberLike] = {}
+    cache: dict[tuple[BackendName, WhisperModelSize, str, str, bool, bool], TranscriberLike] = {}
     cache_lock = threading.Lock()
 
     def get_transcriber(config: TranscriptionConfig) -> TranscriberLike:
-        key = (config.backend, config.model_size, config.device, config.compute_type)
+        key = (
+            config.backend,
+            config.model_size,
+            config.device,
+            config.compute_type,
+            config.vad_filter,
+            config.align_words,
+        )
         with cache_lock:
             if key not in cache:
                 cache[key] = factory(config)

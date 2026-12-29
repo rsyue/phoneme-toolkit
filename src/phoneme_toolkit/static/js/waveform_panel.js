@@ -1,6 +1,6 @@
 import { sizeCanvas } from "./timeline.js";
 
-export function renderWaveform(canvas, peaks, timeline) {
+export function renderWaveform(canvas, peaks, timeline, bucketDurationS = 0) {
   const { ctx, width, height } = sizeCanvas(canvas, 112);
   ctx.fillStyle = "#11151d";
   ctx.fillRect(0, 0, width, height);
@@ -18,7 +18,7 @@ export function renderWaveform(canvas, peaks, timeline) {
   const startTime = timeline.xToTime(0);
   const endTime = timeline.xToTime(width);
   const totalSec = timeline.duration;
-  const bucketSec = totalSec / peaks.length;
+  const bucketSec = bucketDurationS > 0 ? bucketDurationS : totalSec / peaks.length;
   const startIdx = Math.max(0, Math.floor(startTime / bucketSec));
   const endIdx = Math.min(peaks.length, Math.ceil(endTime / bucketSec));
   const bucketWidth = bucketSec * timeline.pxPerSec;
@@ -34,7 +34,7 @@ export function renderWaveform(canvas, peaks, timeline) {
     return;
   }
 
-  const clipEndX = Math.min(width, timeline.timeToX(totalSec));
+  const clipEndX = Math.min(width, Math.floor(timeline.timeToX(totalSec)));
   for (let px = 0; px < clipEndX; px++) {
     const t0 = timeline.xToTime(px);
     const t1 = timeline.xToTime(px + 1);

@@ -77,6 +77,11 @@ class OpenAIWhisperTranscriber:
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
         """Transcribe `audio_path` via PyAV decoding and normalize output to `TranscriptResult`."""
         model = self._get_model()
+        if self._config.vad_filter:
+            logger.warning(
+                "vad_filter=True is ignored by the openai-whisper backend; "
+                "using energy-based alignment only."
+            )
         samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
         selected_language = self._config.language if language is None else language
         raw = model.transcribe(samples, word_timestamps=True, language=selected_language)

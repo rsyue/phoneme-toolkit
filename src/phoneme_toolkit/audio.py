@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 from fractions import Fraction
 from pathlib import Path
 
@@ -19,8 +20,13 @@ def _leading_trim_samples(
     """Return samples to trim when a container's first frame starts before `t = 0`."""
     if first_pts is None or time_base is None or first_pts >= 0:
         return 0
-    offset_s = float(first_pts * time_base)
-    return max(0, round(-offset_s * sample_rate)) if offset_s < 0.0 else 0
+    try:
+        offset_s = float(first_pts * time_base)
+    except OverflowError:
+        return 0
+    if not math.isfinite(offset_s) or offset_s >= 0.0:
+        return 0
+    return max(0, round(-offset_s * sample_rate))
 
 
 def decode_mono_audio(
@@ -28,9 +34,9 @@ def decode_mono_audio(
 ) -> tuple[npt.NDArray[np.float32], int]:
     """Decode `audio_path` into mono float32 samples at `target_sample_rate` Hz.
 
-    Streams frames lazily, trims negative container priming offsets when present,
-    raises `FileNotFoundError` when missing, and raises `ValueError` if unreadable
-    or empty.
+    Streams container frames lazily into the resampler, trims negative priming
+    offsets when present, raises `FileNotFoundError` when missing, and raises
+    `ValueError` if unreadable or empty.
     """
     if not audio_path.is_file():
         raise FileNotFoundError(f"Audio file not found: {audio_path}")
@@ -60,7 +66,7 @@ def decode_mono_audio(
     except av.error.FFmpegError as err:
         raise ValueError(f"Failed to decode audio file {audio_path}: {err}") from err
     samples = np.concatenate(chunks) if chunks else np.empty(0, dtype=np.float32)
-    if 0 < trim < samples.size:
+    if trim > 0:
         samples = samples[trim:]
     if samples.size == 0:
         raise ValueError(f"No decodable audio samples found in {audio_path}")
@@ -78,24 +84,32 @@ def extract_waveform_from_samples(
     """Compute a `[0.0, 1.0]` peak envelope with exact bucket duration metadata.
 
     When `num_buckets` is omitted, scales bucket count to roughly `target_bucket_ms`
-    per bucket (between `200` and `max_buckets`) so longer clips stay detailed.
+    per bucket (capped at `max_buckets`, with a floor of `200` when `max_buckets >= 200`
+    and never exceeding `samples.size` for non-empty arrays).
     """
     if sample_rate <= 0:
         raise ValueError(f"sample_rate must be positive, got {sample_rate}")
-    if target_bucket_ms <= 0.0:
-        raise ValueError(f"target_bucket_ms must be positive, got {target_bucket_ms}")
+    if samples.ndim != 1:
+        raise ValueError(f"samples must be 1D mono audio, got shape {samples.shape}")
+    if not math.isfinite(target_bucket_ms) or target_bucket_ms <= 0.0:
+        raise ValueError(f"target_bucket_ms must be finite and positive, got {target_bucket_ms}")
+    if max_buckets < 1:
+        raise ValueError(f"max_buckets must be at least 1, got {max_buckets}")
     if num_buckets is not None and num_buckets < 1:
         raise ValueError(f"num_buckets must be at least 1, got {num_buckets}")
+    if samples.size == 0:
+        return WaveformData(duration=0.0, sample_rate=sample_rate, bucket_duration_s=0.0, peaks=[])
+    if not bool(np.isfinite(samples).all()):
+        raise ValueError("samples must contain only finite floating-point values.")
     duration = float(samples.size / sample_rate)
     if num_buckets is None:
-        estimated = round(duration * 1000.0 / target_bucket_ms)
-        buckets = (
-            max(200, min(max_buckets, estimated)) if max_buckets >= 200 else max(1, max_buckets)
-        )
+        estimated = max(1, round(duration * 1000.0 / target_bucket_ms))
+        floor = 200 if max_buckets >= 200 else 1
+        buckets = min(samples.size, max_buckets, max(floor, estimated))
     else:
         buckets = num_buckets
     magnitude = np.abs(samples)
-    global_max = float(magnitude.max()) if magnitude.size else 0.0
+    global_max = float(magnitude.max())
     raw = [float(part.max()) if part.size else 0.0 for part in np.array_split(magnitude, buckets)]
     peaks = [value / global_max for value in raw] if global_max > 0.0 else raw
     return WaveformData(

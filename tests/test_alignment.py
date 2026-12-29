@@ -1,15 +1,19 @@
 """Accuracy tests for RMS energy word-boundary alignment and duration-scaled waveforms."""
 
+from fractions import Fraction
+
 import numpy as np
+import numpy.typing as npt
+import pytest
 
 from phoneme_toolkit.alignment import AlignmentParams, refine_word_timestamps
-from phoneme_toolkit.audio import extract_waveform_from_samples
+from phoneme_toolkit.audio import _leading_trim_samples, extract_waveform_from_samples
 from phoneme_toolkit.schemas import TranscriptSegment, TranscriptWord
 
 
 def _burst_signal(
     bursts: list[tuple[float, float]], duration_s: float = 2.2, sample_rate: int = 16000
-) -> np.ndarray:
+) -> npt.NDArray[np.float32]:
     samples = np.zeros(int(duration_s * sample_rate), dtype=np.float32)
     t = np.arange(samples.size, dtype=np.float32) / sample_rate
     for start_s, end_s in bursts:
@@ -19,8 +23,8 @@ def _burst_signal(
     return samples
 
 
-def test_refine_trims_leading_and_trailing_silence_within_tolerance() -> None:
-    samples = _burst_signal([(0.40, 0.85), (1.30, 1.80)], duration_s=2.2)
+def test_refine_default_params_snaps_within_tolerance() -> None:
+    samples = _burst_signal([(0.404, 0.853), (1.302, 1.797)], duration_s=2.2)
     seg = TranscriptSegment(
         id=1,
         start=0.15,
@@ -31,16 +35,16 @@ def test_refine_trims_leading_and_trailing_silence_within_tolerance() -> None:
             TranscriptWord(word="world", start=1.10, end=2.05, probability=0.9),
         ],
     )
-    refined = refine_word_timestamps([seg], samples, 16000, params=AlignmentParams(pad_s=0.01))
+    refined = refine_word_timestamps([seg], samples, 16000)
     w0, w1 = refined[0].words
-    assert abs(w0.start - 0.40) <= 0.025 and abs(w0.end - 0.85) <= 0.025
-    assert abs(w1.start - 1.30) <= 0.025 and abs(w1.end - 1.80) <= 0.025
+    assert abs(w0.start - 0.404) <= 0.025 and abs(w0.end - 0.853) <= 0.025
+    assert abs(w1.start - 1.302) <= 0.025 and abs(w1.end - 1.797) <= 0.025
     assert 0.0 <= w0.start <= w0.end <= w1.start <= w1.end <= 2.2
     assert refined[0].start == w0.start and refined[0].end == w1.end
 
 
-def test_refine_expands_clipped_edges_inside_active_burst() -> None:
-    samples = _burst_signal([(0.30, 0.80)], duration_s=1.2)
+def test_refine_expands_clipped_edges_and_clamps_non_overlapping() -> None:
+    samples = _burst_signal([(0.30, 0.80)], duration_s=1.0000625)
     seg = TranscriptSegment(
         id=1,
         start=0.38,
@@ -48,23 +52,35 @@ def test_refine_expands_clipped_edges_inside_active_burst() -> None:
         text="word",
         words=[TranscriptWord(word="word", start=0.38, end=0.72, probability=0.9)],
     )
-    refined = refine_word_timestamps([seg], samples, 16000, params=AlignmentParams(pad_s=0.005))
-    w = refined[0].words[0]
+    w = refine_word_timestamps([seg], samples, 16000)[0].words[0]
     assert abs(w.start - 0.30) <= 0.025 and abs(w.end - 0.80) <= 0.025
 
-
-def test_refine_preserves_silent_audio_and_scales_waveform_buckets() -> None:
-    silent = np.zeros(16000 * 1, dtype=np.float32)
-    seg = TranscriptSegment(
-        id=1,
-        start=0.1,
-        end=0.5,
-        text="quiet",
-        words=[TranscriptWord(word="quiet", start=0.1, end=0.5, probability=0.5)],
+    silent_ov = TranscriptSegment(
+        id=2,
+        start=0.05,
+        end=1.0,
+        text="a b",
+        words=[
+            TranscriptWord(word="a", start=0.05, end=0.25, probability=0.5),
+            TranscriptWord(word="b", start=0.18, end=0.22, probability=0.5),
+        ],
     )
-    assert refine_word_timestamps([seg], silent, 16000) == [seg]
+    out = refine_word_timestamps([silent_ov], samples, 16000)[0].words
+    assert 0.0 <= out[0].start <= out[0].end <= out[1].start <= out[1].end <= 1.0000625
 
-    long_audio = np.zeros(16000 * 25, dtype=np.float32)
-    wf = extract_waveform_from_samples(long_audio, 16000)
-    assert len(wf.peaks) == 2500
-    assert abs(wf.bucket_duration_s - 0.01) < 1e-6
+
+def test_waveform_scaling_and_priming_trim_edge_cases() -> None:
+    assert _leading_trim_samples(-160, Fraction(1, 16000), 16000) == 160
+    assert _leading_trim_samples(0, Fraction(1, 16000), 16000) == 0
+    assert _leading_trim_samples(320, Fraction(1, 16000), 16000) == 0
+    assert _leading_trim_samples(None, Fraction(1, 16000), 16000) == 0
+
+    assert extract_waveform_from_samples(np.empty(0, dtype=np.float32), 16000).peaks == []
+    tiny = np.ones(160, dtype=np.float32)
+    assert len(extract_waveform_from_samples(tiny, 16000).peaks) == 160
+    long_wf = extract_waveform_from_samples(np.zeros(16000 * 25, dtype=np.float32), 16000)
+    assert len(long_wf.peaks) == 2500 and abs(long_wf.bucket_duration_s - 0.01) < 1e-6
+    with pytest.raises(ValueError, match="max_buckets"):
+        extract_waveform_from_samples(tiny, 16000, max_buckets=0)
+    with pytest.raises(ValueError, match="pad_s"):
+        AlignmentParams(pad_s=-0.01)

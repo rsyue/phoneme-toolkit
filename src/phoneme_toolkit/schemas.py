@@ -113,7 +113,9 @@ class WaveformData(_FrozenModel):
 
     duration: float = Field(ge=0.0)
     sample_rate: int = Field(gt=0)
-    bucket_duration_s: float = Field(default=0.0, ge=0.0)
+    bucket_duration_s: float = Field(
+        default=0.0, ge=0.0, description="Duration of each waveform peak bucket in seconds."
+    )
     peaks: list[float]
 
 

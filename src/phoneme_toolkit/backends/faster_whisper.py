@@ -80,7 +80,7 @@ class WhisperTranscriber:
             text=" ".join(seg.text for seg in segments if seg.text),
             language=str(info.language),
             language_probability=max(0.0, min(1.0, float(info.language_probability))),
-            duration=max(0.0, float(info.duration)),
+            duration=float(samples.size / sample_rate),
             model_size=self._config.model_size,
             segments=segments,
         )

@@ -35,7 +35,7 @@ Supported `--model` values: `tiny`, `tiny.en`, `base`, `base.en`, `small`, `smal
 
 ### Waveform & timestamp alignment
 
-Waveform extraction scales resolution with clip length (~10 ms buckets, `200`–`8000` buckets) and trims negative container priming offsets when present. Transcription enables `faster-whisper` voice activity filtering and refines word boundaries against a short-frame RMS energy envelope by default so edges hug visible speech bursts; pass `--no-vad` or `--no-align` on the CLI to compare against raw Whisper timings.
+Waveform extraction scales resolution with clip length (~10 ms buckets, `200`–`8000` buckets) and trims negative container priming offsets when present. By default, transcription enables voice activity filtering on `faster-whisper` (`vad_filter=True`, `min_silence_duration_ms=250`) and refines word boundaries against a short-frame RMS energy envelope on both backends (`align_words=True`); pass `--no-vad` or `--no-align` on the CLI to compare against raw Whisper timings.
 
 ## Backends
 
