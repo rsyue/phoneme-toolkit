@@ -23,6 +23,13 @@ class WhisperModelSize(StrEnum):
     TURBO = "turbo"
 
 
+class BackendName(StrEnum):
+    """Supported speech-to-text transcription backends."""
+
+    FASTER_WHISPER = "faster-whisper"
+    OPENAI_WHISPER = "openai-whisper"
+
+
 class _FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -34,6 +41,7 @@ class TranscriptionConfig(_FrozenModel):
     device: Literal["auto", "cpu", "cuda"] = "auto"
     compute_type: str = "int8"
     language: str | None = None
+    backend: BackendName = BackendName.FASTER_WHISPER
 
 
 class TranscriptWord(_FrozenModel):
@@ -107,10 +115,12 @@ class WaveformData(_FrozenModel):
 
 
 class ModelsResponse(_FrozenModel):
-    """Available Whisper model sizes, default selection, and optional backend status."""
+    """Available Whisper model sizes, backends, default selection, and optional status."""
 
     models: list[WhisperModelSize]
     default_model: WhisperModelSize = WhisperModelSize.BASE
+    backends: list[BackendName] = Field(default_factory=lambda: list(BackendName))
+    default_backend: BackendName = BackendName.FASTER_WHISPER
     acoustic_available: bool = False
 
 
