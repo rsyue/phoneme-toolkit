@@ -55,6 +55,22 @@ class TranscriptSegment(_FrozenModel):
     words: list[TranscriptWord]
 
 
+class IpaMode(StrEnum):
+    """Source used to produce IPA phonetic transcriptions."""
+
+    G2P = "g2p"
+    ACOUSTIC = "acoustic"
+
+
+class IpaToken(_FrozenModel):
+    """A phonetic transcription span aligned to the timeline in seconds."""
+
+    text: str
+    ipa: str
+    start: float = Field(ge=0.0)
+    end: float = Field(ge=0.0)
+
+
 class TranscriptResult(_FrozenModel):
     """Complete batch transcription result for an audio file."""
 
@@ -67,25 +83,19 @@ class TranscriptResult(_FrozenModel):
     ipa_tokens: list[IpaToken] | None = None
 
 
-class IpaToken(_FrozenModel):
-    """A phonetic transcription span aligned to the timeline in seconds."""
-
-    text: str
-    ipa: str
-    start: float = Field(ge=0.0)
-    end: float = Field(ge=0.0)
-
-
 class IpaRequest(_FrozenModel):
-    """Request payload for converting transcript words into aligned IPA tokens."""
+    """Request payload for word-level G2P or audio-derived acoustic IPA alignment."""
 
-    words: list[TranscriptWord]
+    words: list[TranscriptWord] = Field(default_factory=list)
+    mode: IpaMode = IpaMode.G2P
+    session_id: str | None = None
 
 
 class IpaResponse(_FrozenModel):
     """Response payload holding timeline-aligned IPA tokens."""
 
     tokens: list[IpaToken]
+    mode: IpaMode = IpaMode.G2P
 
 
 class WaveformData(_FrozenModel):
@@ -97,10 +107,11 @@ class WaveformData(_FrozenModel):
 
 
 class ModelsResponse(_FrozenModel):
-    """Available Whisper model sizes and the default selection."""
+    """Available Whisper model sizes, default selection, and optional backend status."""
 
     models: list[WhisperModelSize]
     default_model: WhisperModelSize = WhisperModelSize.BASE
+    acoustic_available: bool = False
 
 
 class TranscribeResponse(_FrozenModel):

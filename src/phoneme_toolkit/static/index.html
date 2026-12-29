@@ -66,7 +66,13 @@
           <article id="ipa-panel" class="track-panel is-hidden">
             <header class="track-header">
               <button class="collapse-btn" type="button" data-collapse="ipa-body" aria-expanded="true">▾ IPA Phonetic</button>
-              <span id="ipa-status" class="ipa-status"></span>
+              <div class="toolbar-group">
+                <select id="ipa-mode-select" class="mode-select" aria-label="IPA mode">
+                  <option value="g2p">Word G2P</option>
+                  <option value="acoustic">Acoustic Phones</option>
+                </select>
+                <span id="ipa-status" class="ipa-status"></span>
+              </div>
             </header>
             <div id="ipa-body" class="track-body"><canvas id="ipa-canvas" class="track-canvas text-canvas"></canvas></div>
           </article>

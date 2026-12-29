@@ -21,6 +21,7 @@ This starts a local web server at `http://127.0.0.1:8000` and opens your browser
 - **Panels:** the **Waveform** panel sits above the word-aligned **Transcript** panel and millisecond-to-second ruler. Collapse or toggle each panel independently from its header or toolbar button.
 - **Playback & selection:** click anywhere in any panel or ruler to play from that timestamp with a moving playhead line; drag across any panel (or type **From** / **To** seconds) to highlight a range and click **Play Range** (toggle **Loop** as needed). Shortcuts: `Space` play/pause, `Escape` clear selection.
 - **IPA panel:** click **IPA** in the toolbar to generate word-aligned phonetic transcriptions via `POST /api/ipa` (no re-transcription required). Collapse **Transcript** to view IPA alone or collapse **IPA Phonetic** to view text alone. Add `--ipa` to `phoneme-toolkit transcribe` for IPA tokens in CLI JSON output.
+- **Acoustic phones (optional):** install the `acoustic` extra (`uv sync --extra acoustic` or `pip install 'phoneme-toolkit[acoustic]'`) to switch the IPA panel mode to **Acoustic Phones** (Wav2Vec2 CTC, `facebook/wav2vec2-xlsr-53-espeak-cv-ft`), or pass `--ipa --ipa-mode acoustic` on the CLI.
 
 For headless CLI JSON output:
 

@@ -18,11 +18,14 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, is_acoustic_available
 from phoneme_toolkit.audio import extract_waveform
 from phoneme_toolkit.ipa import words_to_ipa
 from phoneme_toolkit.schemas import (
+    IpaMode,
     IpaRequest,
     IpaResponse,
+    IpaToken,
     ModelsResponse,
     TranscribeResponse,
     TranscriptionConfig,
@@ -40,6 +43,12 @@ class TranscriberLike(Protocol):
     """Minimal interface expected from transcription engine instances."""
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult: ...
+
+
+class AcousticRecognizerLike(Protocol):
+    """Minimal interface expected from acoustic phoneme recognizers."""
+
+    def recognize(self, audio_path: Path) -> list[IpaToken]: ...
 
 
 TranscriberFactory = Callable[[TranscriptionConfig], TranscriberLike]
@@ -162,10 +171,30 @@ def _run_batch(
     )
 
 
+def _resolve_ipa(
+    payload: IpaRequest,
+    store: AudioSessionStore,
+    recognizer: AcousticRecognizerLike,
+) -> IpaResponse:
+    if payload.mode == IpaMode.G2P:
+        return IpaResponse(tokens=words_to_ipa(payload.words), mode=IpaMode.G2P)
+    if not payload.session_id:
+        raise HTTPException(status_code=400, detail="session_id is required for acoustic mode.")
+    session = store.get(payload.session_id)
+    if session is None or not session.path.is_file():
+        raise HTTPException(status_code=404, detail="Audio session not found.")
+    try:
+        tokens = recognizer.recognize(session.path)
+    except RuntimeError as err:
+        raise HTTPException(status_code=501, detail=str(err)) from err
+    return IpaResponse(tokens=tokens, mode=IpaMode.ACOUSTIC)
+
+
 def _register_routes(
     app: FastAPI,
     store: AudioSessionStore,
     get_transcriber: Callable[[TranscriptionConfig], TranscriberLike],
+    acoustic_recognizer: AcousticRecognizerLike,
 ) -> None:
     @app.get("/")
     async def index() -> FileResponse:
@@ -173,7 +202,9 @@ def _register_routes(
 
     @app.get("/api/models", response_model=ModelsResponse)
     async def list_models() -> ModelsResponse:
-        return ModelsResponse(models=list(WhisperModelSize))
+        return ModelsResponse(
+            models=list(WhisperModelSize), acoustic_available=is_acoustic_available()
+        )
 
     @app.post("/api/transcribe", response_model=TranscribeResponse)
     async def transcribe_upload(
@@ -201,10 +232,13 @@ def _register_routes(
 
     @app.post("/api/ipa", response_model=IpaResponse)
     async def generate_ipa(payload: IpaRequest) -> IpaResponse:
-        return IpaResponse(tokens=words_to_ipa(payload.words))
+        return await run_in_threadpool(_resolve_ipa, payload, store, acoustic_recognizer)
 
 
-def create_app(transcriber_factory: TranscriberFactory | None = None) -> FastAPI:
+def create_app(
+    transcriber_factory: TranscriberFactory | None = None,
+    acoustic_recognizer: AcousticRecognizerLike | None = None,
+) -> FastAPI:
     """Create the FastAPI application serving the local web studio and API."""
     factory: TranscriberFactory = transcriber_factory or WhisperTranscriber
     store = AudioSessionStore()
@@ -227,5 +261,7 @@ def create_app(transcriber_factory: TranscriberFactory | None = None) -> FastAPI
 
     app = FastAPI(title="phoneme-toolkit", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-    _register_routes(app, store, get_transcriber)
+    _register_routes(
+        app, store, get_transcriber, acoustic_recognizer or AcousticPhonemeRecognizer()
+    )
     return app
