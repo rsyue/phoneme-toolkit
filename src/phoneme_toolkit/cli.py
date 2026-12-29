@@ -46,6 +46,16 @@ def _build_parser() -> argparse.ArgumentParser:
         default=BackendName.FASTER_WHISPER,
         help="STT backend (default: faster-whisper).",
     )
+    tx.add_argument(
+        "--no-vad",
+        action="store_true",
+        help="Disable voice activity silence filtering (faster-whisper only).",
+    )
+    tx.add_argument(
+        "--no-align",
+        action="store_true",
+        help="Disable energy-based word boundary snapping.",
+    )
     tx.add_argument("--ipa", action="store_true", help="Include aligned IPA tokens in JSON.")
     tx.add_argument(
         "--ipa-mode",
@@ -80,6 +90,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         compute_type=args.compute_type,
         language=args.language,
         backend=args.backend,
+        vad_filter=not args.no_vad,
+        align_words=not args.no_align,
     )
     try:
         result = transcribe_audio(args.audio, config=config)

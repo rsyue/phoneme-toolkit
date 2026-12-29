@@ -35,6 +35,7 @@ let recordedChunks = [];
 let timerHandle = null;
 let startedAt = 0;
 let currentPeaks = [];
+let currentBucketDurationS = 0;
 let currentWords = [];
 let currentRawWords = [];
 let currentSessionId = null;
@@ -72,7 +73,7 @@ function drawTimeline() {
   syncingScroll = false;
   const now = player.currentTime();
   if (!$("waveform-body").classList.contains("is-collapsed")) {
-    renderWaveform(waveformCanvas, currentPeaks, timeline);
+    renderWaveform(waveformCanvas, currentPeaks, timeline, currentBucketDurationS);
     drawOverlay(waveformCanvas, now, selection, timeline);
   }
   if (!$("text-body").classList.contains("is-collapsed")) {
@@ -197,6 +198,7 @@ function renderResult(data) {
   $("transcript-text").textContent = transcript.text || "(No speech detected)";
   selection.clear();
   currentPeaks = waveform.peaks || [];
+  currentBucketDurationS = waveform.bucket_duration_s || 0;
   currentRawWords = transcript.segments.flatMap((seg) => seg.words);
   currentWords = currentRawWords.map((w) => ({ label: w.word, start: w.start, end: w.end }));
   currentSessionId = data.session_id;

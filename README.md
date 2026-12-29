@@ -31,7 +31,11 @@ uv run phoneme-toolkit transcribe sample.wav --model tiny
 
 Outputs JSON with the full text, detected language, duration, segments, and word-level `start`/`end` timestamps in seconds.
 
-Supported `--model` values: `tiny`, `tiny.en`, `base`, `base.en`, `small`, `small.en`, `medium`, `medium.en`, `large-v3`, `turbo`. Optional flags: `--backend {faster-whisper,openai-whisper}`, `--language <code>`, `--device {auto,cpu,cuda}`, `--compute-type <type>`.
+Supported `--model` values: `tiny`, `tiny.en`, `base`, `base.en`, `small`, `small.en`, `medium`, `medium.en`, `large-v3`, `turbo`. Optional flags: `--backend {faster-whisper,openai-whisper}`, `--language <code>`, `--device {auto,cpu,cuda}`, `--compute-type <type>`, `--no-vad`, `--no-align`.
+
+### Waveform & timestamp alignment
+
+Waveform extraction scales resolution with clip length (~10 ms buckets, `200`–`8000` buckets) and trims negative container priming offsets when present. By default, transcription enables voice activity filtering on `faster-whisper` (`vad_filter=True`, `min_silence_duration_ms=250`) and refines word boundaries against a short-frame RMS energy envelope on both backends (`align_words=True`); pass `--no-vad` or `--no-align` on the CLI to compare against raw Whisper timings.
 
 ## Backends
 

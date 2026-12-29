@@ -8,6 +8,7 @@ from typing import Any
 
 from faster_whisper import WhisperModel
 
+from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.schemas import (
     TranscriptionConfig,
@@ -63,17 +64,23 @@ class WhisperTranscriber:
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
         """Transcribe `audio_path` via PyAV decoding and return word-aligned timestamps."""
         # Pass decoded float32 samples directly so PyAV 19+ avoids faster-whisper's removed metadata_errors arg.
-        samples, _ = decode_mono_audio(audio_path, target_sample_rate=16000)
+        samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
         selected_language = self._config.language if language is None else language
         raw_segments, info = self._get_model().transcribe(
-            samples, word_timestamps=True, language=selected_language
+            samples,
+            word_timestamps=True,
+            language=selected_language,
+            vad_filter=self._config.vad_filter,
+            vad_parameters={"min_silence_duration_ms": 250} if self._config.vad_filter else None,
         )
         segments = [_convert_segment(seg) for seg in raw_segments]
+        if self._config.align_words:
+            segments = refine_word_timestamps(segments, samples, sample_rate)
         return TranscriptResult(
             text=" ".join(seg.text for seg in segments if seg.text),
             language=str(info.language),
             language_probability=max(0.0, min(1.0, float(info.language_probability))),
-            duration=max(0.0, float(info.duration)),
+            duration=float(samples.size / sample_rate),
             model_size=self._config.model_size,
             segments=segments,
         )

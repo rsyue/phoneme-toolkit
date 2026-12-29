@@ -65,7 +65,8 @@ def test_transcribe_and_fetch_audio_session() -> None:
         assert res.status_code == 200
         payload = res.json()
         assert payload["transcript"]["text"] == "hello"
-        assert len(payload["waveform"]["peaks"]) == 1000
+        assert len(payload["waveform"]["peaks"]) >= 200
+        assert payload["waveform"]["bucket_duration_s"] > 0.0
         audio = client.get(f"/api/audio/{payload['session_id']}")
         assert audio.status_code == 200 and audio.content == wav_bytes
 
