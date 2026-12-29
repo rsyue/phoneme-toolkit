@@ -18,7 +18,11 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, is_acoustic_available
+from phoneme_toolkit.acoustic_ipa import (
+    AcousticPhonemeRecognizer,
+    AcousticUnavailableError,
+    is_acoustic_available,
+)
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio, extract_waveform_from_samples
 from phoneme_toolkit.backends import BackendUnavailableError, create_transcriber
@@ -214,7 +218,7 @@ def _resolve_ipa(
         raise HTTPException(status_code=404, detail="Audio session not found.")
     try:
         tokens = recognizer.recognize(session.path)
-    except RuntimeError as err:
+    except AcousticUnavailableError as err:
         raise HTTPException(status_code=501, detail=str(err)) from err
     return IpaResponse(tokens=tokens, mode=IpaMode.ACOUSTIC)
 
