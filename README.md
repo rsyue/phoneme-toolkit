@@ -10,6 +10,14 @@ Install from PyPI (once published) with `pip install phoneme-toolkit`, or run lo
 
 ```bash
 uv sync
+uv run phoneme-toolkit
+```
+
+This starts a local web server at `http://127.0.0.1:8000` and opens your browser. Drag or browse an audio file, or click **Record** to capture microphone audio; batch transcription runs automatically when the file finishes loading or recording stops. Pass `--host`, `--port`, or `--no-browser` to customize the server (or run `uv run phoneme-toolkit serve --help`).
+
+For headless CLI JSON output:
+
+```bash
 uv run phoneme-toolkit transcribe sample.wav --model tiny
 ```
 

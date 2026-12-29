@@ -1,0 +1,87 @@
+"""Core tests for the FastAPI server, upload workflow, and audio session routes."""
+
+import io
+import wave
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from phoneme_toolkit.schemas import (
+    TranscriptionConfig,
+    TranscriptResult,
+    TranscriptSegment,
+    TranscriptWord,
+    WhisperModelSize,
+)
+from phoneme_toolkit.server import create_app
+
+
+class _FakeTranscriber:
+    def __init__(self, config: TranscriptionConfig) -> None:
+        self._config = config
+
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
+        assert audio_path.is_file()
+        word = TranscriptWord(word="hello", start=0.0, end=0.2, probability=0.95)
+        seg = TranscriptSegment(id=1, start=0.0, end=0.2, text="hello", words=[word])
+        return TranscriptResult(
+            text="hello",
+            language=language or "en",
+            language_probability=0.99,
+            duration=0.2,
+            model_size=self._config.model_size,
+            segments=[seg],
+        )
+
+
+def _make_wav_bytes() -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(b"\x00\x00" * 3200)
+    return buf.getvalue()
+
+
+def test_index_and_models_endpoints() -> None:
+    with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as client:
+        assert "phoneme-toolkit" in client.get("/").text
+        res = client.get("/api/models")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["default_model"] == WhisperModelSize.BASE.value
+        assert WhisperModelSize.TINY.value in body["models"]
+
+
+def test_transcribe_and_fetch_audio_session() -> None:
+    wav_bytes = _make_wav_bytes()
+    with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as client:
+        res = client.post(
+            "/api/transcribe",
+            files={"audio": ("sample.wav", wav_bytes, "audio/wav")},
+            data={"model_size": "tiny", "language": "en"},
+        )
+        assert res.status_code == 200
+        payload = res.json()
+        assert payload["transcript"]["text"] == "hello"
+        assert len(payload["waveform"]["peaks"]) == 1000
+        audio = client.get(f"/api/audio/{payload['session_id']}")
+        assert audio.status_code == 200 and audio.content == wav_bytes
+
+
+def test_transcribe_and_audio_error_cases() -> None:
+    with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as client:
+        empty = client.post("/api/transcribe", files={"audio": ("empty.wav", b"", "audio/wav")})
+        assert empty.status_code == 400
+        bad = client.post(
+            "/api/transcribe", files={"audio": ("bad.wav", b"not-audio", "audio/wav")}
+        )
+        assert bad.status_code == 400
+        invalid_model = client.post(
+            "/api/transcribe",
+            files={"audio": ("s.wav", _make_wav_bytes(), "audio/wav")},
+            data={"model_size": "giant"},
+        )
+        assert invalid_model.status_code == 422
+        assert client.get("/api/audio/nonexistent").status_code == 404

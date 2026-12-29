@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
+import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 
+import uvicorn
+
 from phoneme_toolkit.schemas import TranscriptionConfig, WhisperModelSize
+from phoneme_toolkit.server import create_app
 from phoneme_toolkit.transcriber import transcribe_audio
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="phoneme-toolkit")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    srv = sub.add_parser("serve", help="Launch the local browser interface.")
+    srv.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
+    srv.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000).")
+    srv.add_argument("--no-browser", action="store_true", help="Do not open a browser tab.")
+
     tx = sub.add_parser("transcribe", help="Transcribe an audio file to JSON.")
     tx.add_argument("audio", type=Path, help="Path to the audio file.")
     tx.add_argument(
@@ -28,9 +39,23 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _run_serve(host: str, port: int, *, open_browser: bool) -> None:
+    url = f"http://{host}:{port}"
+    print(f"Serving phoneme-toolkit at {url}")
+    if open_browser:
+        threading.Timer(0.8, webbrowser.open, args=[url]).start()
+    uvicorn.run(create_app(), host=host, port=port)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
-    """Parse CLI arguments and run the requested subcommand."""
-    args = _build_parser().parse_args(argv)
+    """Parse CLI arguments and run the requested subcommand (defaults to `serve`)."""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw or (raw[0].startswith("-") and raw[0] not in ("-h", "--help")):
+        raw = ["serve", *raw]
+    args = _build_parser().parse_args(raw)
+    if args.command == "serve":
+        _run_serve(args.host, args.port, open_browser=not args.no_browser)
+        return
     config = TranscriptionConfig(
         model_size=args.model,
         device=args.device,
