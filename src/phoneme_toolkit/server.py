@@ -20,8 +20,10 @@ from fastapi.staticfiles import StaticFiles
 
 from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, is_acoustic_available
 from phoneme_toolkit.audio import extract_waveform
+from phoneme_toolkit.backends import BackendUnavailableError, create_transcriber
 from phoneme_toolkit.ipa import words_to_ipa
 from phoneme_toolkit.schemas import (
+    BackendName,
     IpaMode,
     IpaRequest,
     IpaResponse,
@@ -32,7 +34,6 @@ from phoneme_toolkit.schemas import (
     TranscriptResult,
     WhisperModelSize,
 )
-from phoneme_toolkit.transcriber import WhisperTranscriber
 
 STATIC_DIR = Path(__file__).parent / "static"
 _SAFE_SUFFIX_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
@@ -211,15 +212,18 @@ def _register_routes(
         audio: Annotated[UploadFile, File()],
         model_size: Annotated[WhisperModelSize, Form()] = WhisperModelSize.BASE,
         language: Annotated[str | None, Form()] = None,
+        backend: Annotated[BackendName, Form()] = BackendName.FASTER_WHISPER,
     ) -> TranscribeResponse:
         data = await audio.read()
         if not data:
             raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
         normalized_lang = (language or "").strip() or None
         session = store.save(data, audio.filename or "recording.bin", audio.content_type)
-        transcriber = get_transcriber(TranscriptionConfig(model_size=model_size))
+        transcriber = get_transcriber(TranscriptionConfig(model_size=model_size, backend=backend))
         try:
             return await run_in_threadpool(_run_batch, transcriber, session, normalized_lang)
+        except BackendUnavailableError as err:
+            raise HTTPException(status_code=501, detail=str(err)) from err
         except ValueError as err:
             raise HTTPException(status_code=400, detail=str(err)) from err
 
@@ -240,13 +244,13 @@ def create_app(
     acoustic_recognizer: AcousticRecognizerLike | None = None,
 ) -> FastAPI:
     """Create the FastAPI application serving the local web studio and API."""
-    factory: TranscriberFactory = transcriber_factory or WhisperTranscriber
+    factory: TranscriberFactory = transcriber_factory or create_transcriber
     store = AudioSessionStore()
-    cache: dict[tuple[WhisperModelSize, str, str], TranscriberLike] = {}
+    cache: dict[tuple[BackendName, WhisperModelSize, str, str], TranscriberLike] = {}
     cache_lock = threading.Lock()
 
     def get_transcriber(config: TranscriptionConfig) -> TranscriberLike:
-        key = (config.model_size, config.device, config.compute_type)
+        key = (config.backend, config.model_size, config.device, config.compute_type)
         with cache_lock:
             if key not in cache:
                 cache[key] = factory(config)

@@ -7,6 +7,7 @@ import { TimelineState } from "./timeline.js";
 import { renderWaveform } from "./waveform_panel.js";
 
 const $ = (id) => document.getElementById(id);
+const backendSelect = $("backend-select");
 const modelSelect = $("model-select");
 const fileInput = $("file-input");
 const recordBtn = $("record-btn");
@@ -50,6 +51,7 @@ function setStatus(message, isError = false) {
 function setBusy(busy) {
   fileInput.disabled = busy;
   recordBtn.disabled = busy && !mediaRecorder;
+  backendSelect.disabled = busy;
   modelSelect.disabled = busy;
 }
 
@@ -177,6 +179,10 @@ async function loadModels() {
     for (const model of data.models) {
       modelSelect.append(new Option(model, model, false, model === data.default_model));
     }
+    backendSelect.textContent = "";
+    for (const backend of data.backends || ["faster-whisper"]) {
+      backendSelect.append(new Option(backend, backend, false, backend === data.default_backend));
+    }
   } catch (err) {
     setStatus(`Failed to load model list: ${err.message}`, true);
   }
@@ -205,6 +211,7 @@ async function submitAudio(blob, filename) {
   const form = new FormData();
   form.append("audio", blob, filename);
   form.append("model_size", modelSelect.value || "base");
+  form.append("backend", backendSelect.value || "faster-whisper");
   const lang = $("language-input").value.trim();
   if (lang) form.append("language", lang);
   setBusy(true);

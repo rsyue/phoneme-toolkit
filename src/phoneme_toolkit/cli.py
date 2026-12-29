@@ -12,8 +12,9 @@ from pathlib import Path
 import uvicorn
 
 from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer
+from phoneme_toolkit.backends import BackendUnavailableError
 from phoneme_toolkit.ipa import words_to_ipa
-from phoneme_toolkit.schemas import IpaMode, TranscriptionConfig, WhisperModelSize
+from phoneme_toolkit.schemas import BackendName, IpaMode, TranscriptionConfig, WhisperModelSize
 from phoneme_toolkit.server import create_app
 from phoneme_toolkit.transcriber import transcribe_audio
 
@@ -38,6 +39,13 @@ def _build_parser() -> argparse.ArgumentParser:
     tx.add_argument("--language", default=None, help="ISO language code (optional).")
     tx.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     tx.add_argument("--compute-type", default="int8")
+    tx.add_argument(
+        "--backend",
+        type=BackendName,
+        choices=list(BackendName),
+        default=BackendName.FASTER_WHISPER,
+        help="STT backend (default: faster-whisper).",
+    )
     tx.add_argument("--ipa", action="store_true", help="Include aligned IPA tokens in JSON.")
     tx.add_argument(
         "--ipa-mode",
@@ -71,10 +79,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         device=args.device,
         compute_type=args.compute_type,
         language=args.language,
+        backend=args.backend,
     )
     try:
         result = transcribe_audio(args.audio, config=config)
-    except (FileNotFoundError, ValueError) as err:
+    except (FileNotFoundError, ValueError, BackendUnavailableError) as err:
         print(f"Error: {err}", file=sys.stderr)
         sys.exit(1)
     if args.ipa:
