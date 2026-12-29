@@ -154,6 +154,15 @@ wheels = [
 ]
 
 [[package]]
+name = "crispy-ipa"
+version = "0.2.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/be/83/2d05daab676754a5b76b2892879426b4af0bc9c215559126644a7be2f2c0/crispy_ipa-0.2.2.tar.gz", hash = "sha256:9a75d5193605d63d61e679df82975f4ad53c5cf3303997a25abf6f3d8ac1646c", size = 893756 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/88/e3/e18813c1145b8bd919a5bf224b11a752a63aaec5ade65c3eed9bfd9bfd2c/crispy_ipa-0.2.2-py3-none-any.whl", hash = "sha256:73c852f516bf9e57c17addf2bd7c81bde856772e696dcf6751f73b56b11189ad", size = 938298 },
+]
+
+[[package]]
 name = "ctranslate2"
 version = "4.9.5"
 source = { registry = "https://pypi.org/simple" }
@@ -715,6 +724,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "av" },
+    { name = "crispy-ipa" },
     { name = "fastapi" },
     { name = "faster-whisper" },
     { name = "numpy" },
@@ -734,6 +744,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "av", specifier = ">=13.0" },
+    { name = "crispy-ipa", specifier = ">=0.1" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "faster-whisper", specifier = ">=1.1" },
     { name = "numpy", specifier = ">=2.0" },

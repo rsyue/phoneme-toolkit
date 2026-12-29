@@ -11,6 +11,7 @@ from pathlib import Path
 
 import uvicorn
 
+from phoneme_toolkit.ipa import words_to_ipa
 from phoneme_toolkit.schemas import TranscriptionConfig, WhisperModelSize
 from phoneme_toolkit.server import create_app
 from phoneme_toolkit.transcriber import transcribe_audio
@@ -36,6 +37,7 @@ def _build_parser() -> argparse.ArgumentParser:
     tx.add_argument("--language", default=None, help="ISO language code (optional).")
     tx.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     tx.add_argument("--compute-type", default="int8")
+    tx.add_argument("--ipa", action="store_true", help="Include word-aligned IPA tokens in JSON.")
     return parser
 
 
@@ -67,6 +69,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     except (FileNotFoundError, ValueError) as err:
         print(f"Error: {err}", file=sys.stderr)
         sys.exit(1)
+    if args.ipa:
+        all_words = [word for segment in result.segments for word in segment.words]
+        result = result.model_copy(update={"ipa_tokens": words_to_ipa(all_words)})
     print(result.model_dump_json(indent=2))
 
 
