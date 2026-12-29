@@ -82,8 +82,8 @@ selection.subscribe(() => {
   clearSelBtn.disabled = !active;
   loopBtn.classList.toggle("is-active", selection.loop);
   loopBtn.setAttribute("aria-pressed", String(selection.loop));
-  if (document.activeElement !== selStartInput) selStartInput.value = active ? selection.start.toFixed(2) : "";
-  if (document.activeElement !== selEndInput) selEndInput.value = active ? selection.end.toFixed(2) : "";
+  if (document.activeElement !== selStartInput) selStartInput.value = active ? selection.start.toFixed(3) : "";
+  if (document.activeElement !== selEndInput) selEndInput.value = active ? selection.end.toFixed(3) : "";
   drawTimeline();
 });
 

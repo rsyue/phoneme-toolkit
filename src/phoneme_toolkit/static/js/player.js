@@ -54,7 +54,15 @@ export class PlaybackController {
       this._stopLoop();
       this.onUpdate();
     });
+    this.audio.addEventListener("emptied", () => {
+      this._stopAt = null;
+      this._stopLoop();
+    });
     this.audio.addEventListener("seeked", () => this.onUpdate());
+    this.selection.subscribe(() => {
+      if (!this.selection.hasRange()) this._stopAt = null;
+      else if (this._stopAt !== null) this._stopAt = this.selection.end;
+    });
   }
 
   currentTime() {
