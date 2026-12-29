@@ -34,6 +34,7 @@ dependencies = [
 
 [project.optional-dependencies]
 acoustic = ["torch>=2.2", "transformers>=4.44"]
+openai-whisper = ["openai-whisper>=20240930"]
 
 [project.urls]
 Homepage = "https://github.com/rsyue/phoneme-toolkit"
