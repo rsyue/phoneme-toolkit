@@ -47,6 +47,7 @@
             <span id="zoom-readout" class="readout">100 px/s</span>
             <button id="toggle-waveform-btn" class="btn btn-sm is-active" type="button" data-panel="waveform-panel">Waveform</button>
             <button id="toggle-text-btn" class="btn btn-sm is-active" type="button" data-panel="text-panel">Transcript</button>
+            <button id="toggle-ipa-btn" class="btn btn-sm" type="button" aria-pressed="false">IPA</button>
           </div>
         </div>
         <div id="timeline-workspace" class="timeline-workspace">
@@ -61,6 +62,13 @@
               <button class="collapse-btn" type="button" data-collapse="text-body" aria-expanded="true">▾ Transcript</button>
             </header>
             <div id="text-body" class="track-body"><canvas id="text-canvas" class="track-canvas text-canvas"></canvas></div>
+          </article>
+          <article id="ipa-panel" class="track-panel is-hidden">
+            <header class="track-header">
+              <button class="collapse-btn" type="button" data-collapse="ipa-body" aria-expanded="true">▾ IPA Phonetic</button>
+              <span id="ipa-status" class="ipa-status"></span>
+            </header>
+            <div id="ipa-body" class="track-body"><canvas id="ipa-canvas" class="track-canvas text-canvas"></canvas></div>
           </article>
           <div class="ruler-row"><canvas id="ruler-canvas" class="track-canvas ruler-canvas"></canvas></div>
           <div id="timeline-scroll" class="timeline-scroll" aria-label="Timeline horizontal scrollbar"><div id="timeline-scroll-inner" class="timeline-scroll-inner"></div></div>
