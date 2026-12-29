@@ -93,7 +93,10 @@ def _ceil_4(value: float) -> float:
     return math.ceil(value * 10000.0) / 10000.0
 
 
-def _activity_mask(rms: npt.NDArray[np.float32], params: AlignmentParams) -> npt.NDArray[np.bool_]:
+def compute_activity_mask(
+    rms: npt.NDArray[np.float32], params: AlignmentParams
+) -> npt.NDArray[np.bool_]:
+    """Return a boolean mask marking RMS frames that contain active speech energy."""
     peak = float(np.percentile(rms, 98)) if rms.size else 0.0
     if peak <= 1e-6:
         return np.zeros(rms.size, dtype=np.bool_)
@@ -185,7 +188,7 @@ def refine_word_timestamps(
         samples, sample_rate, frame_ms=cfg.frame_ms, hop_ms=cfg.hop_ms
     )
     duration_s = float(samples.size / sample_rate)
-    active = _activity_mask(rms, cfg)
+    active = compute_activity_mask(rms, cfg)
     if rms.size == 0 or not bool(active.any()):
         return list(segments)
 
