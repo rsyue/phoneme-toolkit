@@ -37,7 +37,7 @@ Supported `--model` values: `tiny`, `tiny.en`, `base`, `base.en`, `small`, `smal
 
 `faster-whisper` is the default backend. To enable `openai-whisper`, install the optional extra (`uv sync --extra openai-whisper` or `pip install 'phoneme-toolkit[openai-whisper]'`, requires `ffmpeg` for non-WAV formats on older setups) and select it in the toolbar or with `--backend openai-whisper`.
 
-To integrate another STT model, implement the `Transcriber` protocol (`transcribe(audio_path: Path, *, language: str | None = None) -> TranscriptResult`) in `src/phoneme_toolkit/backends/base.py` and register it in `src/phoneme_toolkit/backends/__init__.py`.
+To integrate another STT model, add a member to `BackendName` in `src/phoneme_toolkit/schemas.py`, implement the `Transcriber` protocol (`transcribe(audio_path: Path, *, language: str | None = None) -> TranscriptResult` from `src/phoneme_toolkit/backends/base.py`) in a new module under `src/phoneme_toolkit/backends/`, and register it in `src/phoneme_toolkit/backends/__init__.py`.
 
 ## Development
 
