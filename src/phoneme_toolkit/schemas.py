@@ -64,6 +64,28 @@ class TranscriptResult(_FrozenModel):
     duration: float = Field(ge=0.0)
     model_size: WhisperModelSize
     segments: list[TranscriptSegment]
+    ipa_tokens: list[IpaToken] | None = None
+
+
+class IpaToken(_FrozenModel):
+    """A phonetic transcription span aligned to the timeline in seconds."""
+
+    text: str
+    ipa: str
+    start: float = Field(ge=0.0)
+    end: float = Field(ge=0.0)
+
+
+class IpaRequest(_FrozenModel):
+    """Request payload for converting transcript words into aligned IPA tokens."""
+
+    words: list[TranscriptWord]
+
+
+class IpaResponse(_FrozenModel):
+    """Response payload holding timeline-aligned IPA tokens."""
+
+    tokens: list[IpaToken]
 
 
 class WaveformData(_FrozenModel):

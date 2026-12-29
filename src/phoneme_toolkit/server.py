@@ -19,7 +19,10 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from phoneme_toolkit.audio import extract_waveform
+from phoneme_toolkit.ipa import words_to_ipa
 from phoneme_toolkit.schemas import (
+    IpaRequest,
+    IpaResponse,
     ModelsResponse,
     TranscribeResponse,
     TranscriptionConfig,
@@ -159,28 +162,11 @@ def _run_batch(
     )
 
 
-def create_app(transcriber_factory: TranscriberFactory | None = None) -> FastAPI:
-    """Create the FastAPI application serving the local web studio and API."""
-    factory: TranscriberFactory = transcriber_factory or WhisperTranscriber
-    store = AudioSessionStore()
-    cache: dict[tuple[WhisperModelSize, str, str], TranscriberLike] = {}
-    cache_lock = threading.Lock()
-
-    def get_transcriber(config: TranscriptionConfig) -> TranscriberLike:
-        key = (config.model_size, config.device, config.compute_type)
-        with cache_lock:
-            return cache.setdefault(key, factory(config)) if key not in cache else cache[key]
-
-    @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        try:
-            yield
-        finally:
-            store.close()
-
-    app = FastAPI(title="phoneme-toolkit", lifespan=lifespan)
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
+def _register_routes(
+    app: FastAPI,
+    store: AudioSessionStore,
+    get_transcriber: Callable[[TranscriptionConfig], TranscriberLike],
+) -> None:
     @app.get("/")
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
@@ -213,4 +199,33 @@ def create_app(transcriber_factory: TranscriberFactory | None = None) -> FastAPI
             raise HTTPException(status_code=404, detail="Audio session not found.")
         return _serve_audio(session, request.headers.get("range"))
 
+    @app.post("/api/ipa", response_model=IpaResponse)
+    async def generate_ipa(payload: IpaRequest) -> IpaResponse:
+        return IpaResponse(tokens=words_to_ipa(payload.words))
+
+
+def create_app(transcriber_factory: TranscriberFactory | None = None) -> FastAPI:
+    """Create the FastAPI application serving the local web studio and API."""
+    factory: TranscriberFactory = transcriber_factory or WhisperTranscriber
+    store = AudioSessionStore()
+    cache: dict[tuple[WhisperModelSize, str, str], TranscriberLike] = {}
+    cache_lock = threading.Lock()
+
+    def get_transcriber(config: TranscriptionConfig) -> TranscriberLike:
+        key = (config.model_size, config.device, config.compute_type)
+        with cache_lock:
+            if key not in cache:
+                cache[key] = factory(config)
+            return cache[key]
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            store.close()
+
+    app = FastAPI(title="phoneme-toolkit", lifespan=lifespan)
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    _register_routes(app, store, get_transcriber)
     return app

@@ -1,3 +1,4 @@
+import { renderIpaPanel } from "./ipa_panel.js";
 import { PlaybackController, drawOverlay } from "./player.js";
 import { renderRuler } from "./ruler.js";
 import { SelectionState, attachPointerInteraction } from "./selection.js";
@@ -14,6 +15,7 @@ const dropZone = $("drop-zone");
 const workspace = $("timeline-workspace");
 const waveformCanvas = $("waveform-canvas");
 const textCanvas = $("text-canvas");
+const ipaCanvas = $("ipa-canvas");
 const rulerCanvas = $("ruler-canvas");
 const scrollEl = $("timeline-scroll");
 const scrollInner = $("timeline-scroll-inner");
@@ -33,6 +35,9 @@ let timerHandle = null;
 let startedAt = 0;
 let currentPeaks = [];
 let currentWords = [];
+let currentRawWords = [];
+let currentIpa = [];
+let ipaLoaded = false;
 let syncingScroll = false;
 
 function setStatus(message, isError = false) {
@@ -71,6 +76,9 @@ function drawTimeline() {
     renderTokenTrack(textCanvas, currentWords, timeline);
     drawOverlay(textCanvas, now, selection, timeline);
   }
+  if (!$("ipa-panel").classList.contains("is-hidden") && !$("ipa-body").classList.contains("is-collapsed")) {
+    renderIpaPanel(ipaCanvas, currentIpa, timeline, now, selection);
+  }
   renderRuler(rulerCanvas, timeline);
   drawOverlay(rulerCanvas, now, selection, timeline);
 }
@@ -87,9 +95,38 @@ selection.subscribe(() => {
   drawTimeline();
 });
 
-for (const canvas of [waveformCanvas, textCanvas, rulerCanvas]) {
+for (const canvas of [waveformCanvas, textCanvas, ipaCanvas, rulerCanvas]) {
   attachPointerInteraction(canvas, timeline, selection, (timeSec) => player.seekAndPlay(timeSec));
 }
+
+async function ensureIpaLoaded() {
+  if (ipaLoaded || !currentRawWords.length) return;
+  $("ipa-status").textContent = "Generating IPA...";
+  try {
+    const res = await fetch("/api/ipa", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ words: currentRawWords }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.detail || `HTTP ${res.status}`);
+    currentIpa = payload.tokens || [];
+    ipaLoaded = true;
+    $("ipa-status").textContent = "";
+    drawTimeline();
+  } catch (err) {
+    $("ipa-status").textContent = `IPA error: ${err.message}`;
+  }
+}
+
+$("toggle-ipa-btn").addEventListener("click", async () => {
+  const panel = $("ipa-panel");
+  const hidden = panel.classList.toggle("is-hidden");
+  $("toggle-ipa-btn").classList.toggle("is-active", !hidden);
+  $("toggle-ipa-btn").setAttribute("aria-pressed", String(!hidden));
+  if (!hidden) await ensureIpaLoaded();
+  drawTimeline();
+});
 
 function applySelectionInputs() {
   const a = Number.parseFloat(selStartInput.value);
@@ -143,10 +180,13 @@ function renderResult(data) {
   $("transcript-text").textContent = transcript.text || "(No speech detected)";
   selection.clear();
   currentPeaks = waveform.peaks || [];
-  currentWords = transcript.segments.flatMap((seg) =>
-    seg.words.map((w) => ({ label: w.word, start: w.start, end: w.end })),
-  );
+  currentRawWords = transcript.segments.flatMap((seg) => seg.words);
+  currentWords = currentRawWords.map((w) => ({ label: w.word, start: w.start, end: w.end }));
+  currentIpa = [];
+  ipaLoaded = false;
+  $("ipa-status").textContent = "";
   timeline.setDuration(waveform.duration, Math.max(1, workspace.clientWidth));
+  if (!$("ipa-panel").classList.contains("is-hidden")) ensureIpaLoaded();
 }
 
 async function submitAudio(blob, filename) {

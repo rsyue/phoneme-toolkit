@@ -23,6 +23,7 @@ classifiers = [
 ]
 dependencies = [
     "av>=13.0",
+    "crispy-ipa>=0.1",
     "fastapi>=0.115",
     "faster-whisper>=1.1",
     "numpy>=2.0",
@@ -72,7 +73,7 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 
 [[tool.mypy.overrides]]
-module = ["faster_whisper.*", "av.*"]
+module = ["faster_whisper.*", "av.*", "crispy_ipa.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
