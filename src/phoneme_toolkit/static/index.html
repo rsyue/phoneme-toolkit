@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>phoneme-toolkit</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <h1>phoneme-toolkit</h1>
+          <span class="subtitle">Local Whisper speech-to-text studio</span>
+        </div>
+        <div class="controls">
+          <label class="field"><span>Model</span><select id="model-select" aria-label="Whisper model"></select></label>
+          <label class="field"><span>Language</span><input id="language-input" type="text" placeholder="auto" maxlength="10" /></label>
+        </div>
+      </header>
+      <section id="drop-zone" class="upload-zone" aria-label="Audio input">
+        <p class="upload-copy">Drag an audio file here, browse from disk, or record from your microphone.</p>
+        <div class="upload-actions">
+          <label class="btn btn-primary" for="file-input">Browse Audio</label>
+          <input id="file-input" type="file" accept="audio/*" hidden />
+          <button id="record-btn" class="btn btn-record" type="button">Record</button>
+          <span id="record-timer" class="timer" hidden>00:00</span>
+        </div>
+      </section>
+      <p id="status-bar" class="status" role="status" aria-live="polite">Choose an audio file or start recording to transcribe.</p>
+      <section id="result-section" class="result-panel" hidden>
+        <div class="result-meta"><strong id="result-filename"></strong><span id="result-stats"></span></div>
+        <audio id="audio-player" controls preload="metadata"></audio>
+        <div id="transcript-text" class="transcript-text"></div>
+        <div id="word-list" class="word-list" aria-label="Aligned word tokens"></div>
+      </section>
+    </main>
+    <script type="module" src="/static/js/app.js"></script>
+  </body>
+</html>
