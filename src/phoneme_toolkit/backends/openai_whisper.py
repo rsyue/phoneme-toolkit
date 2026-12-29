@@ -12,7 +12,9 @@ from typing import Any
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.backends.base import BackendUnavailableError
+from phoneme_toolkit.forced_align import Wav2Vec2ForcedAligner
 from phoneme_toolkit.schemas import (
+    AlignmentMode,
     TranscriptionConfig,
     TranscriptResult,
     TranscriptSegment,
@@ -86,8 +88,10 @@ class OpenAIWhisperTranscriber:
         selected_language = self._config.language if language is None else language
         raw = model.transcribe(samples, word_timestamps=True, language=selected_language)
         segments = [_convert_dict_segment(seg) for seg in raw.get("segments") or ()]
-        if self._config.align_words:
+        if self._config.alignment == AlignmentMode.ENERGY:
             segments = refine_word_timestamps(segments, samples, sample_rate)
+        elif self._config.alignment == AlignmentMode.FORCED:
+            segments = Wav2Vec2ForcedAligner().align(segments, audio_path)
         duration = float(samples.size / sample_rate)
         return TranscriptResult(
             text=str(raw.get("text", "")).strip()

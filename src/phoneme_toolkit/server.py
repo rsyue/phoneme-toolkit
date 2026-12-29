@@ -21,8 +21,14 @@ from fastapi.staticfiles import StaticFiles
 from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, is_acoustic_available
 from phoneme_toolkit.audio import extract_waveform
 from phoneme_toolkit.backends import BackendUnavailableError, create_transcriber
+from phoneme_toolkit.forced_align import (
+    FORCED_ALIGN_INSTALL_HINT,
+    ForcedAlignUnavailableError,
+    Wav2Vec2ForcedAligner,
+)
 from phoneme_toolkit.ipa import words_to_ipa
 from phoneme_toolkit.schemas import (
+    AlignmentMode,
     BackendName,
     IpaMode,
     IpaRequest,
@@ -32,6 +38,7 @@ from phoneme_toolkit.schemas import (
     TranscribeResponse,
     TranscriptionConfig,
     TranscriptResult,
+    TranscriptSegment,
     WhisperModelSize,
 )
 
@@ -50,6 +57,14 @@ class AcousticRecognizerLike(Protocol):
     """Minimal interface expected from acoustic phoneme recognizers."""
 
     def recognize(self, audio_path: Path) -> list[IpaToken]: ...
+
+
+class ForcedAlignerLike(Protocol):
+    """Minimal interface expected from forced word aligners."""
+
+    def align(
+        self, segments: list[TranscriptSegment], audio_path: Path
+    ) -> list[TranscriptSegment]: ...
 
 
 TranscriberFactory = Callable[[TranscriptionConfig], TranscriberLike]
@@ -160,10 +175,17 @@ def _serve_audio(session: AudioSession, range_header: str | None) -> Response:
 
 
 def _run_batch(
-    transcriber: TranscriberLike, session: AudioSession, language: str | None
+    transcriber: TranscriberLike,
+    session: AudioSession,
+    language: str | None,
+    alignment: AlignmentMode = AlignmentMode.ENERGY,
+    forced_aligner: ForcedAlignerLike | None = None,
 ) -> TranscribeResponse:
     waveform = extract_waveform(session.path)
     transcript = transcriber.transcribe(session.path, language=language)
+    if alignment == AlignmentMode.FORCED and forced_aligner is not None:
+        aligned = forced_aligner.align(transcript.segments, session.path)
+        transcript = transcript.model_copy(update={"segments": aligned})
     return TranscribeResponse(
         session_id=session.session_id,
         filename=session.filename,
@@ -191,11 +213,19 @@ def _resolve_ipa(
     return IpaResponse(tokens=tokens, mode=IpaMode.ACOUSTIC)
 
 
+def _check_forced_available(
+    alignment: AlignmentMode, forced_aligner: ForcedAlignerLike | None
+) -> None:
+    if alignment == AlignmentMode.FORCED and forced_aligner is None and not is_acoustic_available():
+        raise HTTPException(status_code=501, detail=FORCED_ALIGN_INSTALL_HINT)
+
+
 def _register_routes(
     app: FastAPI,
     store: AudioSessionStore,
     get_transcriber: Callable[[TranscriptionConfig], TranscriberLike],
     acoustic_recognizer: AcousticRecognizerLike,
+    forced_aligner: ForcedAlignerLike | None,
 ) -> None:
     @app.get("/")
     async def index() -> FileResponse:
@@ -213,16 +243,27 @@ def _register_routes(
         model_size: Annotated[WhisperModelSize, Form()] = WhisperModelSize.BASE,
         language: Annotated[str | None, Form()] = None,
         backend: Annotated[BackendName, Form()] = BackendName.FASTER_WHISPER,
+        alignment: Annotated[AlignmentMode, Form()] = AlignmentMode.ENERGY,
     ) -> TranscribeResponse:
+        _check_forced_available(alignment, forced_aligner)
         data = await audio.read()
         if not data:
             raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
         normalized_lang = (language or "").strip() or None
         session = store.save(data, audio.filename or "recording.bin", audio.content_type)
-        transcriber = get_transcriber(TranscriptionConfig(model_size=model_size, backend=backend))
+        # Skip backend alignment when an injected forced aligner will run after transcription.
+        tx_alignment = (
+            AlignmentMode.NONE
+            if forced_aligner is not None and alignment == AlignmentMode.FORCED
+            else alignment
+        )
+        config = TranscriptionConfig(model_size=model_size, backend=backend, alignment=tx_alignment)
+        transcriber = get_transcriber(config)
         try:
-            return await run_in_threadpool(_run_batch, transcriber, session, normalized_lang)
-        except BackendUnavailableError as err:
+            return await run_in_threadpool(
+                _run_batch, transcriber, session, normalized_lang, alignment, forced_aligner
+            )
+        except (BackendUnavailableError, ForcedAlignUnavailableError) as err:
             raise HTTPException(status_code=501, detail=str(err)) from err
         except ValueError as err:
             raise HTTPException(status_code=400, detail=str(err)) from err
@@ -242,11 +283,14 @@ def _register_routes(
 def create_app(
     transcriber_factory: TranscriberFactory | None = None,
     acoustic_recognizer: AcousticRecognizerLike | None = None,
+    forced_aligner: ForcedAlignerLike | None = None,
 ) -> FastAPI:
     """Create the FastAPI application serving the local web studio and API."""
     factory: TranscriberFactory = transcriber_factory or create_transcriber
     store = AudioSessionStore()
-    cache: dict[tuple[BackendName, WhisperModelSize, str, str, bool, bool], TranscriberLike] = {}
+    cache: dict[
+        tuple[BackendName, WhisperModelSize, str, str, bool, AlignmentMode], TranscriberLike
+    ] = {}
     cache_lock = threading.Lock()
 
     def get_transcriber(config: TranscriptionConfig) -> TranscriberLike:
@@ -256,7 +300,7 @@ def create_app(
             config.device,
             config.compute_type,
             config.vad_filter,
-            config.align_words,
+            config.alignment,
         )
         with cache_lock:
             if key not in cache:
@@ -273,6 +317,10 @@ def create_app(
     app = FastAPI(title="phoneme-toolkit", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     _register_routes(
-        app, store, get_transcriber, acoustic_recognizer or AcousticPhonemeRecognizer()
+        app,
+        store,
+        get_transcriber,
+        acoustic_recognizer or AcousticPhonemeRecognizer(),
+        forced_aligner or (Wav2Vec2ForcedAligner() if is_acoustic_available() else None),
     )
     return app

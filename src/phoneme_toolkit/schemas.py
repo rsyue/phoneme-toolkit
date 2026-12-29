@@ -30,6 +30,14 @@ class BackendName(StrEnum):
     OPENAI_WHISPER = "openai-whisper"
 
 
+class AlignmentMode(StrEnum):
+    """Post-transcription word timestamp alignment strategy."""
+
+    NONE = "none"
+    ENERGY = "energy"
+    FORCED = "forced"
+
+
 class _FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -43,7 +51,7 @@ class TranscriptionConfig(_FrozenModel):
     language: str | None = None
     backend: BackendName = BackendName.FASTER_WHISPER
     vad_filter: bool = True
-    align_words: bool = True
+    alignment: AlignmentMode = AlignmentMode.ENERGY
 
 
 class TranscriptWord(_FrozenModel):

@@ -9,6 +9,7 @@ import { renderWaveform } from "./waveform_panel.js";
 const $ = (id) => document.getElementById(id);
 const backendSelect = $("backend-select");
 const modelSelect = $("model-select");
+const alignSelect = $("align-select");
 const fileInput = $("file-input");
 const recordBtn = $("record-btn");
 const recordTimer = $("record-timer");
@@ -54,6 +55,7 @@ function setBusy(busy) {
   recordBtn.disabled = busy && !mediaRecorder;
   backendSelect.disabled = busy;
   modelSelect.disabled = busy;
+  alignSelect.disabled = busy;
 }
 
 function formatClock(seconds) {
@@ -214,6 +216,7 @@ async function submitAudio(blob, filename) {
   form.append("audio", blob, filename);
   form.append("model_size", modelSelect.value || "base");
   form.append("backend", backendSelect.value || "faster-whisper");
+  form.append("alignment", alignSelect.value || "energy");
   const lang = $("language-input").value.trim();
   if (lang) form.append("language", lang);
   setBusy(true);

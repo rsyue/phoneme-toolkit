@@ -10,7 +10,9 @@ from faster_whisper import WhisperModel
 
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
+from phoneme_toolkit.forced_align import Wav2Vec2ForcedAligner
 from phoneme_toolkit.schemas import (
+    AlignmentMode,
     TranscriptionConfig,
     TranscriptResult,
     TranscriptSegment,
@@ -74,8 +76,10 @@ class WhisperTranscriber:
             vad_parameters={"min_silence_duration_ms": 250} if self._config.vad_filter else None,
         )
         segments = [_convert_segment(seg) for seg in raw_segments]
-        if self._config.align_words:
+        if self._config.alignment == AlignmentMode.ENERGY:
             segments = refine_word_timestamps(segments, samples, sample_rate)
+        elif self._config.alignment == AlignmentMode.FORCED:
+            segments = Wav2Vec2ForcedAligner().align(segments, audio_path)
         return TranscriptResult(
             text=" ".join(seg.text for seg in segments if seg.text),
             language=str(info.language),
