@@ -11,7 +11,12 @@ from pathlib import Path
 
 import uvicorn
 
-from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, is_acoustic_available
+from phoneme_toolkit.acoustic_ipa import (
+    ACOUSTIC_INSTALL_HINT,
+    AcousticPhonemeRecognizer,
+    AcousticUnavailableError,
+    is_acoustic_available,
+)
 from phoneme_toolkit.backends import BackendUnavailableError
 from phoneme_toolkit.forced_align import FORCED_ALIGN_INSTALL_HINT, ForcedAlignUnavailableError
 from phoneme_toolkit.ipa import words_to_ipa
@@ -96,6 +101,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.align == AlignmentMode.FORCED and not is_acoustic_available():
         print(f"Error: {FORCED_ALIGN_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
+    if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not is_acoustic_available():
+        print(f"Error: {ACOUSTIC_INSTALL_HINT}", file=sys.stderr)
+        sys.exit(1)
     config = TranscriptionConfig(
         model_size=args.model,
         device=args.device,
@@ -119,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         if args.ipa_mode == IpaMode.ACOUSTIC:
             try:
                 ipa_tokens = AcousticPhonemeRecognizer().recognize(args.audio)
-            except RuntimeError as err:
+            except (AcousticUnavailableError, FileNotFoundError, ValueError) as err:
                 print(f"Error: {err}", file=sys.stderr)
                 sys.exit(1)
         else:
