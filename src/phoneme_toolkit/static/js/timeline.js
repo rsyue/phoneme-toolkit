@@ -78,7 +78,8 @@ export class TimelineState {
 
   setViewportWidth(width) {
     this.viewportWidth = Math.max(1, width);
-    this.minPxPerSec = this.duration > 0 ? Math.max(4, this.viewportWidth / this.duration) : 10;
+    this.minPxPerSec =
+      this.duration > 0 ? Math.min(this.maxPxPerSec, Math.max(4, this.viewportWidth / this.duration)) : 10;
     this.pxPerSec = Math.max(this.minPxPerSec, Math.min(this.maxPxPerSec, this.pxPerSec));
     this.scrollLeft = Math.max(0, Math.min(this.maxScroll(), this.scrollLeft));
     this._emit();
@@ -87,8 +88,8 @@ export class TimelineState {
   fitToWidth(width = this.viewportWidth, notify = true) {
     this.viewportWidth = Math.max(1, width);
     if (this.duration > 0) {
-      this.minPxPerSec = Math.max(4, this.viewportWidth / this.duration);
-      this.pxPerSec = Math.min(this.maxPxPerSec, this.minPxPerSec);
+      this.minPxPerSec = Math.min(this.maxPxPerSec, Math.max(4, this.viewportWidth / this.duration));
+      this.pxPerSec = this.minPxPerSec;
     }
     this.scrollLeft = 0;
     if (notify) this._emit();
