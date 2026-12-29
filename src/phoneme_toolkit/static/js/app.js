@@ -1,14 +1,29 @@
+import { renderRuler } from "./ruler.js";
+import { renderTokenTrack } from "./text_panel.js";
+import { TimelineState } from "./timeline.js";
+import { renderWaveform } from "./waveform_panel.js";
+
 const $ = (id) => document.getElementById(id);
 const modelSelect = $("model-select");
 const fileInput = $("file-input");
 const recordBtn = $("record-btn");
 const recordTimer = $("record-timer");
 const dropZone = $("drop-zone");
+const workspace = $("timeline-workspace");
+const waveformCanvas = $("waveform-canvas");
+const textCanvas = $("text-canvas");
+const rulerCanvas = $("ruler-canvas");
+const scrollEl = $("timeline-scroll");
+const scrollInner = $("timeline-scroll-inner");
+const timeline = new TimelineState();
 
 let mediaRecorder = null;
 let recordedChunks = [];
 let timerHandle = null;
 let startedAt = 0;
+let currentPeaks = [];
+let currentWords = [];
+let syncingScroll = false;
 
 function setStatus(message, isError = false) {
   const bar = $("status-bar");
@@ -27,6 +42,30 @@ function formatClock(seconds) {
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
+function drawTimeline() {
+  $("zoom-readout").textContent = `${Math.round(timeline.pxPerSec)} px/s`;
+  scrollInner.style.width = `${timeline.totalWidth()}px`;
+  syncingScroll = true;
+  scrollEl.scrollLeft = timeline.scrollLeft;
+  syncingScroll = false;
+  if (!$("waveform-body").classList.contains("is-collapsed")) {
+    renderWaveform(waveformCanvas, currentPeaks, timeline);
+  }
+  if (!$("text-body").classList.contains("is-collapsed")) {
+    renderTokenTrack(textCanvas, currentWords, timeline);
+  }
+  renderRuler(rulerCanvas, timeline);
+}
+
+timeline.subscribe(drawTimeline);
+
+function setPanelCollapsed(bodyId, btn, collapsed) {
+  $(bodyId).classList.toggle("is-collapsed", collapsed);
+  btn.setAttribute("aria-expanded", String(!collapsed));
+  btn.textContent = `${collapsed ? "▸" : "▾"} ${btn.textContent.slice(2)}`;
+  drawTimeline();
+}
+
 async function loadModels() {
   try {
     const res = await fetch("/api/models");
@@ -34,8 +73,7 @@ async function loadModels() {
     const data = await res.json();
     modelSelect.textContent = "";
     for (const model of data.models) {
-      const opt = new Option(model, model, false, model === data.default_model);
-      modelSelect.append(opt);
+      modelSelect.append(new Option(model, model, false, model === data.default_model));
     }
   } catch (err) {
     setStatus(`Failed to load model list: ${err.message}`, true);
@@ -43,25 +81,17 @@ async function loadModels() {
 }
 
 function renderResult(data) {
-  const { transcript } = data;
+  const { transcript, waveform } = data;
   $("result-section").hidden = false;
   $("result-filename").textContent = data.filename;
-  $("result-stats").textContent = `${transcript.language} · ${transcript.duration.toFixed(2)}s · ${transcript.model_size}`;
+  $("result-stats").textContent = `${transcript.language} · ${waveform.duration.toFixed(2)}s · ${transcript.model_size}`;
   $("audio-player").src = `/api/audio/${encodeURIComponent(data.session_id)}`;
   $("transcript-text").textContent = transcript.text || "(No speech detected)";
-  const wordList = $("word-list");
-  wordList.textContent = "";
-  for (const segment of transcript.segments) {
-    for (const item of segment.words) {
-      const chip = document.createElement("span");
-      chip.className = "word-chip";
-      chip.append(item.word);
-      const time = document.createElement("small");
-      time.textContent = `${item.start.toFixed(2)}–${item.end.toFixed(2)}s`;
-      chip.append(time);
-      wordList.append(chip);
-    }
-  }
+  currentPeaks = waveform.peaks || [];
+  currentWords = transcript.segments.flatMap((seg) =>
+    seg.words.map((w) => ({ label: w.word, start: w.start, end: w.end })),
+  );
+  timeline.setDuration(waveform.duration, Math.max(1, workspace.clientWidth));
 }
 
 async function submitAudio(blob, filename) {
@@ -77,7 +107,7 @@ async function submitAudio(blob, filename) {
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(payload.detail || `HTTP ${res.status}`);
     renderResult(payload);
-    setStatus(`Done — ${payload.transcript.duration.toFixed(2)}s transcribed.`);
+    setStatus(`Done — ${payload.waveform.duration.toFixed(2)}s transcribed.`);
   } catch (err) {
     setStatus(`Transcription failed: ${err.message}`, true);
   } finally {
@@ -123,6 +153,39 @@ async function toggleRecording() {
     setStatus(`Microphone access denied: ${err.message}`, true);
   }
 }
+
+$("zoom-in-btn").addEventListener("click", () => timeline.zoomAround(1.5));
+$("zoom-out-btn").addEventListener("click", () => timeline.zoomAround(1 / 1.5));
+$("zoom-fit-btn").addEventListener("click", () => timeline.fitToWidth(workspace.clientWidth));
+scrollEl.addEventListener("scroll", () => { if (!syncingScroll) timeline.setScroll(scrollEl.scrollLeft); });
+workspace.addEventListener("wheel", (e) => {
+  if (timeline.duration <= 0) return;
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    const rect = workspace.getBoundingClientRect();
+    timeline.zoomAround(e.deltaY < 0 ? 1.25 : 0.8, e.clientX - rect.left);
+  } else if (Math.abs(e.deltaX) > 0 || e.shiftKey) {
+    e.preventDefault();
+    timeline.setScroll(timeline.scrollLeft + (e.deltaX || e.deltaY));
+  }
+}, { passive: false });
+for (const btn of document.querySelectorAll("[data-collapse]")) {
+  btn.addEventListener("click", () => {
+    const bodyId = btn.dataset.collapse;
+    setPanelCollapsed(bodyId, btn, !$(bodyId).classList.contains("is-collapsed"));
+  });
+}
+for (const btn of document.querySelectorAll("[data-panel]")) {
+  btn.addEventListener("click", () => {
+    const panel = $(btn.dataset.panel);
+    const hidden = panel.classList.toggle("is-hidden");
+    btn.classList.toggle("is-active", !hidden);
+    drawTimeline();
+  });
+}
+new ResizeObserver(() => {
+  if (!$("result-section").hidden) timeline.setViewportWidth(Math.max(1, workspace.clientWidth));
+}).observe(workspace);
 
 fileInput.addEventListener("change", () => {
   const file = fileInput.files?.[0];
