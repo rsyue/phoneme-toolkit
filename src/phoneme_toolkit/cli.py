@@ -127,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         if args.ipa_mode == IpaMode.ACOUSTIC:
             try:
                 ipa_tokens = AcousticPhonemeRecognizer().recognize(args.audio)
-            except AcousticUnavailableError as err:
+            except (AcousticUnavailableError, FileNotFoundError, ValueError) as err:
                 print(f"Error: {err}", file=sys.stderr)
                 sys.exit(1)
         else:

@@ -220,6 +220,10 @@ def _resolve_ipa(
         tokens = recognizer.recognize(session.path)
     except AcousticUnavailableError as err:
         raise HTTPException(status_code=501, detail=str(err)) from err
+    except FileNotFoundError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
     return IpaResponse(tokens=tokens, mode=IpaMode.ACOUSTIC)
 
 

@@ -28,15 +28,18 @@ _WAV2VEC2_WINDOW = 400
 
 
 class AcousticUnavailableError(RuntimeError):
-    """Raised when acoustic phoneme recognition dependencies are not installed."""
+    """Raised when acoustic phoneme recognition dependencies are missing or broken."""
 
 
 def is_acoustic_available() -> bool:
-    """Return True when both `torch` and `transformers` are importable."""
-    return (
-        importlib.util.find_spec("torch") is not None
-        and importlib.util.find_spec("transformers") is not None
-    )
+    """Return True when both `torch` and `transformers` specs are importable."""
+    try:
+        return (
+            importlib.util.find_spec("torch") is not None
+            and importlib.util.find_spec("transformers") is not None
+        )
+    except (ValueError, ModuleNotFoundError):
+        return False
 
 
 def _matches_wav2vec2_cnn(total_frames: int, num_samples: int | None, sample_rate: int) -> bool:
@@ -47,14 +50,11 @@ def _matches_wav2vec2_cnn(total_frames: int, num_samples: int | None, sample_rat
 
 
 def _frame_bounds_s(
-    idx: int,
-    end_idx: int,
-    total_frames: int,
-    duration_s: float,
-    use_cnn_timing: bool,
+    idx: int, end_idx: int, total_frames: int, duration_s: float, use_cnn_timing: bool
 ) -> tuple[float, float]:
     if use_cnn_timing:
         start_s = idx * _WAV2VEC2_STRIDE / _WAV2VEC2_SR
+        # end_idx is exclusive; add the 80-sample (5 ms) receptive-field tail.
         end_s = (end_idx * _WAV2VEC2_STRIDE + (_WAV2VEC2_WINDOW - _WAV2VEC2_STRIDE)) / _WAV2VEC2_SR
     else:
         frame_s = duration_s / total_frames
@@ -79,6 +79,10 @@ def decode_ctc_spans(
     stride and 400-sample receptive field (within 1 frame), computes exact CNN frame
     bounds clamped to `[0, duration_s]`; otherwise distributes frames proportionally.
     """
+    if sample_rate <= 0:
+        raise ValueError(f"sample_rate must be positive, got {sample_rate}")
+    if num_samples is not None and num_samples < 0:
+        raise ValueError(f"num_samples must be non-negative, got {num_samples}")
     total_frames = len(token_ids)
     if total_frames == 0 or not math.isfinite(duration_s) or duration_s <= 0.0:
         return []
@@ -101,12 +105,16 @@ def decode_ctc_spans(
 def _clamp_round_pair(
     start: float, end: float, prev_end: float, max_end: float
 ) -> tuple[float, float]:
-    # Clamp monotonically at 0.1 ms precision; round(..., 9) avoids float drift before ceil/floor.
-    s = max(prev_end, min(max_end, math.ceil(round(start * 1e4, 9)) / 1e4))
-    return s, max(s, min(max_end, math.floor(round(end * 1e4, 9)) / 1e4))
+    # Clamp non-decreasing bounds at 0.1 ms precision; round(..., 9) avoids float drift.
+    s_raw = start if math.isfinite(start) else prev_end
+    e_raw = end if math.isfinite(end) else max_end
+    s = max(prev_end, min(max_end, math.ceil(round(s_raw * 1e4, 9)) / 1e4))
+    return s, max(s, min(max_end, math.floor(round(e_raw * 1e4, 9)) / 1e4))
 
 
 def _time_to_frame(time_s: float, hop_s: float, num_frames: int) -> int:
+    if not math.isfinite(time_s) or time_s <= 0.0:
+        return 0
     return max(0, min(num_frames - 1, int(time_s / hop_s)))
 
 
@@ -120,23 +128,18 @@ def _expand_burst_edge(
 
 
 def _valley_time(
-    rms: npt.NDArray[np.float32],
-    left_s: float,
-    right_s: float,
-    hop_s: float,
-    frame_s: float,
+    rms: npt.NDArray[np.float32], left_s: float, right_s: float, hop_s: float, frame_s: float
 ) -> float:
     lo = _time_to_frame(left_s, hop_s, rms.size)
     hi = _time_to_frame(right_s, hop_s, rms.size)
     if hi <= lo:
-        return (left_s + right_s) / 2.0
+        return round(((left_s + right_s) / 2.0) * 1e4) / 1e4
     slice_rms = rms[lo : hi + 1]
-    min_val = float(slice_rms.min())
-    max_val = float(slice_rms.max())
-    if max_val - min_val <= 1e-6:
-        return (left_s + right_s) / 2.0
-    rel = int(np.argmin(slice_rms))
-    return (lo + rel) * hop_s + frame_s / 2.0
+    if float(slice_rms.max()) - float(slice_rms.min()) <= 1e-6:
+        raw = (left_s + right_s) / 2.0
+    else:
+        raw = (lo + int(np.argmin(slice_rms))) * hop_s + frame_s / 2.0
+    return round(max(left_s, min(right_s, raw)) * 1e4) / 1e4
 
 
 def _split_gap(
@@ -149,10 +152,14 @@ def _split_gap(
     max_expand_s: float,
     pad_s: float,
 ) -> tuple[float, float]:
-    """Return `(left_new_end, right_new_start)` across the interval between two phones."""
+    """Split the interval between two phones.
+
+    Gaps `<= 20 ms` or spanned by active speech cut flush at the minimum-RMS valley;
+    silent gaps expand only active anchor edges by at most `max_expand_s`.
+    """
     if right_start <= left_end:
-        mid = (left_end + right_start) / 2.0
-        return mid, mid
+        cut = round(((left_end + right_start) / 2.0) * 1e4) / 1e4
+        return cut, cut
     lo = _time_to_frame(left_end, hop_s, active.size)
     hi = _time_to_frame(right_start, hop_s, active.size)
     gap_active = active[lo : hi + 1]
@@ -160,16 +167,14 @@ def _split_gap(
         cut = _valley_time(rms, left_end, right_start, hop_s, frame_s)
         return cut, cut
     max_frames = max(0, int(max_expand_s / hop_s))
-    left_lim = min(hi, lo + max_frames)
-    right_lim = max(lo, hi - max_frames)
-    l_edge = _expand_burst_edge(active, lo, 1, left_lim) if active[lo] else lo
-    r_edge = _expand_burst_edge(active, hi, -1, right_lim) if active[hi] else hi
-    if r_edge <= l_edge + 1:
+    l_edge = _expand_burst_edge(active, lo, 1, min(hi, lo + max_frames)) if active[lo] else lo
+    r_edge = _expand_burst_edge(active, hi, -1, max(lo, hi - max_frames)) if active[hi] else hi
+    if (active[lo] or active[hi]) and r_edge <= l_edge + 1:
         cut = _valley_time(rms, left_end, right_start, hop_s, frame_s)
         return cut, cut
     mid = (left_end + right_start) / 2.0
-    l_time = min(mid, l_edge * hop_s + frame_s + pad_s)
-    r_time = max(l_time, max(mid, r_edge * hop_s - pad_s))
+    l_time = min(mid, l_edge * hop_s + frame_s + pad_s) if active[lo] else left_end
+    r_time = max(l_time, max(mid, r_edge * hop_s - pad_s)) if active[hi] else right_start
     return l_time, r_time
 
 
@@ -181,7 +186,7 @@ def _validate_align_inputs(
     if samples.ndim != 1:
         raise ValueError(f"samples must be 1D mono audio, got shape {samples.shape}")
     if not bool(np.isfinite(samples).all()):
-        raise ValueError("samples must contain only finite floating-point values.")
+        raise ValueError("samples must contain only finite floating-point values")
     if not math.isfinite(max_expand_s) or max_expand_s < 0.0:
         raise ValueError(f"max_expand_s must be finite and non-negative, got {max_expand_s}")
 
@@ -192,19 +197,21 @@ def align_acoustic_phones(
     sample_rate: int,
     *,
     params: AlignmentParams | None = None,
-    max_expand_s: float = 0.12,
+    max_expand_s: float | None = None,
 ) -> list[IpaToken]:
     """Expand spiky CTC phone spans onto the active RMS speech envelope.
 
-    Consecutive phones connected by active speech (or gaps `<= 20 ms`) meet flush at
-    their minimum-RMS valley so artificial CTC blank slivers disappear. Phones across
-    silent pauses stop at each burst's energy edge so silence remains unspanned.
-    Enforces strict monotonic bounds `0 <= start <= end <= duration`.
+    Uses `params.max_expand_s` unless `max_expand_s` is passed explicitly to override it.
+    Adjacent phones connected by active speech (or gaps `<= 20 ms`) meet flush at their
+    minimum-RMS valley; silent pauses remain unspanned. Enforces non-decreasing bounds
+    `0 <= start <= end <= duration` at `0.1 ms` precision; empty or all-silent audio
+    returns `list(phones)` unchanged.
     """
-    _validate_align_inputs(samples, sample_rate, max_expand_s)
+    cfg = params or AlignmentParams()
+    expand_s = cfg.max_expand_s if max_expand_s is None else max_expand_s
+    _validate_align_inputs(samples, sample_rate, expand_s)
     if not phones or samples.size == 0:
         return list(phones)
-    cfg = params or AlignmentParams()
     rms, hop_s = compute_rms_envelope(
         samples, sample_rate, frame_ms=cfg.frame_ms, hop_ms=cfg.hop_ms
     )
@@ -214,31 +221,34 @@ def align_acoustic_phones(
 
     duration_s = float(samples.size / sample_rate)
     frame_s = max(1, round(sample_rate * cfg.frame_ms / 1000.0)) / sample_rate
-    max_frames = max(0, int(max_expand_s / hop_s))
+    max_frames = max(0, int(expand_s / hop_s))
     starts = [p.start for p in phones]
     ends = [p.end for p in phones]
 
-    # Expand outer edges of the first and last phone bursts to active speech boundaries.
+    # Expand outer burst edges only when the anchor frame itself is active.
     first_f = _time_to_frame(starts[0], hop_s, active.size)
-    first_edge = _expand_burst_edge(active, first_f, -1, max(0, first_f - max_frames))
-    if active[first_f] or first_edge < first_f:
+    if active[first_f]:
+        first_edge = _expand_burst_edge(active, first_f, -1, max(0, first_f - max_frames))
         starts[0] = max(0.0, first_edge * hop_s - cfg.pad_s)
     last_f = _time_to_frame(ends[-1], hop_s, active.size)
-    last_edge = _expand_burst_edge(active, last_f, 1, min(active.size - 1, last_f + max_frames))
-    if active[last_f] or last_edge > last_f:
+    if active[last_f]:
+        last_edge = _expand_burst_edge(active, last_f, 1, min(active.size - 1, last_f + max_frames))
         ends[-1] = min(duration_s, last_edge * hop_s + frame_s + cfg.pad_s)
 
+    flush = [False] * len(phones)
     for i in range(len(phones) - 1):
         l_end, r_start = _split_gap(
-            ends[i], starts[i + 1], active, rms, hop_s, frame_s, max_expand_s, cfg.pad_s
+            ends[i], starts[i + 1], active, rms, hop_s, frame_s, expand_s, cfg.pad_s
         )
+        flush[i + 1] = l_end == r_start
         ends[i], starts[i + 1] = l_end, r_start
 
     aligned: list[IpaToken] = []
     prev_end = 0.0
     for idx, phone in enumerate(phones):
         cap = duration_s if idx == len(phones) - 1 else min(duration_s, max(prev_end, ends[idx]))
-        s, e = _clamp_round_pair(starts[idx], ends[idx], prev_end, cap)
+        s_in = prev_end if flush[idx] else starts[idx]
+        s, e = _clamp_round_pair(s_in, ends[idx], prev_end, cap)
         aligned.append(phone.model_copy(update={"start": s, "end": e}))
         prev_end = e
     return aligned
@@ -250,9 +260,11 @@ class AcousticPhonemeRecognizer:
     def __init__(self, model_id: str = DEFAULT_ACOUSTIC_MODEL) -> None:
         self.model_id = model_id
         self._lock, self._infer_lock = threading.Lock(), threading.Lock()
-        self._processor: Any = None  # noqa: ANN401 -- optional transformers processor
-        self._model: Any = None  # noqa: ANN401 -- optional transformers CTC model
         self._torch: Any = None  # noqa: ANN401 -- optional torch module
+        self._processor: Any = None  # noqa: ANN401 -- optional transformers processor
+        self._id_to_token: dict[int, str] = {}
+        self._blank_id = 0
+        self._model: Any = None  # noqa: ANN401 -- optional transformers CTC model
 
     def _load(self) -> None:
         if self._model is not None:
@@ -265,12 +277,24 @@ class AcousticPhonemeRecognizer:
             try:
                 torch_mod = importlib.import_module("torch")
                 tf_mod = importlib.import_module("transformers")
-            except ImportError as err:
-                raise AcousticUnavailableError(ACOUSTIC_INSTALL_HINT) from err
+            except (ImportError, OSError) as err:
+                raise AcousticUnavailableError(f"{ACOUSTIC_INSTALL_HINT} ({err})") from err
             processor = tf_mod.AutoProcessor.from_pretrained(self.model_id, trust_remote_code=False)
             model = tf_mod.Wav2Vec2ForCTC.from_pretrained(self.model_id, trust_remote_code=False)
             model.eval()
-            self._torch, self._processor, self._model = torch_mod, processor, model
+            vocab = {str(tok): int(idx) for tok, idx in processor.tokenizer.get_vocab().items()}
+            pad_id = getattr(processor.tokenizer, "pad_token_id", None)
+            if pad_id is None:
+                pad_id = getattr(getattr(model, "config", None), "pad_token_id", None)
+            pad_id = vocab.get("<pad>") if pad_id is None else pad_id
+            if pad_id is None:
+                raise ValueError(f"Could not determine CTC blank/pad token id for {self.model_id}")
+            self._torch = torch_mod
+            self._processor = processor
+            self._id_to_token = {idx: tok for tok, idx in vocab.items()}
+            self._blank_id = int(pad_id)
+            # Publish _model last as the lock-free readiness sentinel.
+            self._model = model
 
     def recognize(self, audio_path: Path) -> list[IpaToken]:
         """Decode spoken IPA phones from `audio_path` aligned to exact CNN and RMS bounds."""
@@ -282,19 +306,11 @@ class AcousticPhonemeRecognizer:
             with self._torch.no_grad():
                 logits = self._model(inputs.input_values).logits[0]
             predicted = self._torch.argmax(logits, dim=-1).tolist()
-        vocab = {str(tok): int(idx) for tok, idx in self._processor.tokenizer.get_vocab().items()}
-        id_to_token = {idx: tok for tok, idx in vocab.items()}
-        pad_id = getattr(self._processor.tokenizer, "pad_token_id", None)
-        if pad_id is None:
-            pad_id = getattr(getattr(self._model, "config", None), "pad_token_id", None)
-        pad_id = vocab.get("<pad>") if pad_id is None else pad_id
-        if pad_id is None:
-            raise ValueError(f"Could not determine CTC blank/pad token id for {self.model_id}.")
         raw = decode_ctc_spans(
             predicted,
-            id_to_token,
+            self._id_to_token,
             duration_s,
-            blank_id=int(pad_id),
+            blank_id=self._blank_id,
             num_samples=int(samples.size),
             sample_rate=sample_rate,
         )

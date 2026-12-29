@@ -85,8 +85,8 @@ class IpaToken(_FrozenModel):
 
     text: str
     ipa: str
-    start: float = Field(ge=0.0)
-    end: float = Field(ge=0.0)
+    start: float = Field(ge=0.0, allow_inf_nan=False)
+    end: float = Field(ge=0.0, allow_inf_nan=False)
 
 
 class TranscriptResult(_FrozenModel):
