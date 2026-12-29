@@ -16,7 +16,13 @@ from phoneme_toolkit.transcriber import WhisperTranscriber
 
 class _FakeModel:
     def transcribe(
-        self, audio: npt.NDArray[np.float32], *, word_timestamps: bool, language: str | None
+        self,
+        audio: npt.NDArray[np.float32],
+        *,
+        word_timestamps: bool,
+        language: str | None,
+        vad_filter: bool = False,
+        vad_parameters: dict[str, int] | None = None,
     ) -> tuple[Iterator[SimpleNamespace], SimpleNamespace]:
         assert audio.dtype == np.float32 and word_timestamps is True
         word = SimpleNamespace(word=" hello ", start=-0.02, end=0.42, probability=1.2)
