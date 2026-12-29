@@ -19,6 +19,7 @@ This starts a local web server at `http://127.0.0.1:8000` and opens your browser
 
 - **Zoom:** use **+** / **−** / **Fit** in the toolbar or `Ctrl`/`Cmd` + mouse wheel to zoom toward the cursor down to millisecond resolution; pan with the bottom scrollbar or `Shift` + wheel.
 - **Panels:** the **Waveform** panel sits above the word-aligned **Transcript** panel and millisecond-to-second ruler. Collapse or toggle each panel independently from its header or toolbar button.
+- **Playback & selection:** click anywhere in any panel or ruler to play from that timestamp with a moving playhead line; drag across any panel (or type **From** / **To** seconds) to highlight a range and click **Play Range** (toggle **Loop** as needed). Shortcuts: `Space` play/pause, `Escape` clear selection.
 
 For headless CLI JSON output:
 

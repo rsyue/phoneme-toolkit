@@ -1,4 +1,6 @@
+import { PlaybackController, drawOverlay } from "./player.js";
 import { renderRuler } from "./ruler.js";
+import { SelectionState, attachPointerInteraction } from "./selection.js";
 import { renderTokenTrack } from "./text_panel.js";
 import { TimelineState } from "./timeline.js";
 import { renderWaveform } from "./waveform_panel.js";
@@ -15,8 +17,16 @@ const textCanvas = $("text-canvas");
 const rulerCanvas = $("ruler-canvas");
 const scrollEl = $("timeline-scroll");
 const scrollInner = $("timeline-scroll-inner");
-const timeline = new TimelineState();
+const audioEl = $("audio-player");
+const playPauseBtn = $("play-pause-btn");
+const selStartInput = $("sel-start-input");
+const selEndInput = $("sel-end-input");
+const playSelBtn = $("play-sel-btn");
+const clearSelBtn = $("clear-sel-btn");
+const loopBtn = $("loop-btn");
 
+const timeline = new TimelineState();
+const selection = new SelectionState();
 let mediaRecorder = null;
 let recordedChunks = [];
 let timerHandle = null;
@@ -42,22 +52,66 @@ function formatClock(seconds) {
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
+const player = new PlaybackController(audioEl, timeline, selection, drawTimeline);
+
 function drawTimeline() {
   $("zoom-readout").textContent = `${Math.round(timeline.pxPerSec)} px/s`;
+  $("playhead-readout").textContent = `${player.currentTime().toFixed(3)}s`;
+  playPauseBtn.textContent = audioEl.paused ? "Play" : "Pause";
   scrollInner.style.width = `${timeline.totalWidth()}px`;
   syncingScroll = true;
   scrollEl.scrollLeft = timeline.scrollLeft;
   syncingScroll = false;
+  const now = player.currentTime();
   if (!$("waveform-body").classList.contains("is-collapsed")) {
     renderWaveform(waveformCanvas, currentPeaks, timeline);
+    drawOverlay(waveformCanvas, now, selection, timeline);
   }
   if (!$("text-body").classList.contains("is-collapsed")) {
     renderTokenTrack(textCanvas, currentWords, timeline);
+    drawOverlay(textCanvas, now, selection, timeline);
   }
   renderRuler(rulerCanvas, timeline);
+  drawOverlay(rulerCanvas, now, selection, timeline);
 }
 
 timeline.subscribe(drawTimeline);
+selection.subscribe(() => {
+  const active = selection.hasRange();
+  playSelBtn.disabled = !active;
+  clearSelBtn.disabled = !active;
+  loopBtn.classList.toggle("is-active", selection.loop);
+  loopBtn.setAttribute("aria-pressed", String(selection.loop));
+  if (document.activeElement !== selStartInput) selStartInput.value = active ? selection.start.toFixed(3) : "";
+  if (document.activeElement !== selEndInput) selEndInput.value = active ? selection.end.toFixed(3) : "";
+  drawTimeline();
+});
+
+for (const canvas of [waveformCanvas, textCanvas, rulerCanvas]) {
+  attachPointerInteraction(canvas, timeline, selection, (timeSec) => player.seekAndPlay(timeSec));
+}
+
+function applySelectionInputs() {
+  const a = Number.parseFloat(selStartInput.value);
+  const b = Number.parseFloat(selEndInput.value);
+  if (Number.isFinite(a) && Number.isFinite(b) && b > a) selection.setRange(a, b, timeline.duration);
+}
+
+selStartInput.addEventListener("change", applySelectionInputs);
+selEndInput.addEventListener("change", applySelectionInputs);
+playPauseBtn.addEventListener("click", () => player.togglePlayPause());
+playSelBtn.addEventListener("click", () => player.playSelection());
+clearSelBtn.addEventListener("click", () => selection.clear());
+loopBtn.addEventListener("click", () => selection.setLoop(!selection.loop));
+audioEl.addEventListener("play", drawTimeline);
+audioEl.addEventListener("pause", drawTimeline);
+document.addEventListener("keydown", (e) => {
+  if (timeline.duration <= 0) return;
+  const tag = e.target?.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if (e.code === "Space") { e.preventDefault(); player.togglePlayPause(); }
+  else if (e.code === "Escape") selection.clear();
+});
 
 function setPanelCollapsed(bodyId, btn, collapsed) {
   $(bodyId).classList.toggle("is-collapsed", collapsed);
@@ -85,8 +139,9 @@ function renderResult(data) {
   $("result-section").hidden = false;
   $("result-filename").textContent = data.filename;
   $("result-stats").textContent = `${transcript.language} · ${waveform.duration.toFixed(2)}s · ${transcript.model_size}`;
-  $("audio-player").src = `/api/audio/${encodeURIComponent(data.session_id)}`;
+  audioEl.src = `/api/audio/${encodeURIComponent(data.session_id)}`;
   $("transcript-text").textContent = transcript.text || "(No speech detected)";
+  selection.clear();
   currentPeaks = waveform.peaks || [];
   currentWords = transcript.segments.flatMap((seg) =>
     seg.words.map((w) => ({ label: w.word, start: w.start, end: w.end })),

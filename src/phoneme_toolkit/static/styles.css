@@ -65,3 +65,6 @@ audio { width: 100%; }
 .ruler-canvas { height: 34px; }
 .timeline-scroll { width: 100%; overflow-x: auto; overflow-y: hidden; height: 16px; background: #141821; border-top: 1px solid var(--border); }
 .timeline-scroll-inner { height: 1px; }
+.range-field { display: flex; align-items: center; gap: 4px; font-size: 0.78rem; color: var(--muted); }
+.range-field input { width: 68px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.track-canvas { cursor: crosshair; touch-action: none; }

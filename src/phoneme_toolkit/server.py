@@ -13,9 +13,9 @@ from tempfile import TemporaryDirectory
 from typing import Annotated, Protocol
 from uuid import uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from phoneme_toolkit.audio import extract_waveform
@@ -30,6 +30,7 @@ from phoneme_toolkit.transcriber import WhisperTranscriber
 
 STATIC_DIR = Path(__file__).parent / "static"
 _SAFE_SUFFIX_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
 class TranscriberLike(Protocol):
@@ -89,6 +90,60 @@ class AudioSessionStore:
         with self._lock:
             self._sessions.clear()
         self._tmpdir.cleanup()
+
+
+def _parse_byte_range(header: str, file_size: int) -> tuple[int, int] | None:
+    match = _RANGE_RE.match(header.strip())
+    if not match or file_size <= 0:
+        return None
+    start_str, end_str = match.groups()
+    if not start_str and not end_str:
+        return None
+    if not start_str:
+        length = int(end_str)
+        if length <= 0:
+            return None
+        return max(0, file_size - length), file_size - 1
+    start = int(start_str)
+    end = int(end_str) if end_str else file_size - 1
+    if start >= file_size or start > end:
+        return None
+    return start, min(end, file_size - 1)
+
+
+def _range_response(session: AudioSession, range_header: str) -> Response:
+    file_size = session.path.stat().st_size
+    parsed = _parse_byte_range(range_header, file_size)
+    if parsed is None:
+        return Response(
+            status_code=416,
+            headers={"Accept-Ranges": "bytes", "Content-Range": f"bytes */{file_size}"},
+        )
+    start, end = parsed
+    with session.path.open("rb") as handle:
+        handle.seek(start)
+        chunk = handle.read(end - start + 1)
+    return Response(
+        content=chunk,
+        status_code=206,
+        media_type=session.media_type,
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Content-Length": str(len(chunk)),
+        },
+    )
+
+
+def _serve_audio(session: AudioSession, range_header: str | None) -> Response:
+    if range_header:
+        return _range_response(session, range_header)
+    return FileResponse(
+        session.path,
+        media_type=session.media_type,
+        filename=session.filename,
+        headers={"Accept-Ranges": "bytes"},
+    )
 
 
 def _run_batch(
@@ -152,10 +207,10 @@ def create_app(transcriber_factory: TranscriberFactory | None = None) -> FastAPI
             raise HTTPException(status_code=400, detail=str(err)) from err
 
     @app.get("/api/audio/{session_id}")
-    async def get_audio(session_id: str) -> FileResponse:
+    async def get_audio(session_id: str, request: Request) -> Response:
         session = store.get(session_id)
         if session is None or not session.path.is_file():
             raise HTTPException(status_code=404, detail="Audio session not found.")
-        return FileResponse(session.path, media_type=session.media_type, filename=session.filename)
+        return _serve_audio(session, request.headers.get("range"))
 
     return app

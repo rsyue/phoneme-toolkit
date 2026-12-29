@@ -32,12 +32,19 @@
         <div class="result-meta"><strong id="result-filename"></strong><span id="result-stats"></span></div>
         <div class="timeline-toolbar" aria-label="Timeline controls">
           <div class="toolbar-group">
+            <button id="play-pause-btn" class="btn btn-sm btn-primary" type="button">Play</button>
+            <span id="playhead-readout" class="readout">0.000s</span>
+            <label class="range-field"><span>From</span><input id="sel-start-input" type="number" step="0.001" min="0" placeholder="0.000" aria-label="Selection start seconds" /></label>
+            <label class="range-field"><span>To</span><input id="sel-end-input" type="number" step="0.001" min="0" placeholder="0.000" aria-label="Selection end seconds" /></label>
+            <button id="play-sel-btn" class="btn btn-sm" type="button" disabled>Play Range</button>
+            <button id="loop-btn" class="btn btn-sm" type="button" aria-pressed="false">Loop</button>
+            <button id="clear-sel-btn" class="btn btn-sm" type="button" disabled>Clear</button>
+          </div>
+          <div class="toolbar-group">
             <button id="zoom-out-btn" class="btn btn-sm" type="button" title="Zoom out">−</button>
             <button id="zoom-in-btn" class="btn btn-sm" type="button" title="Zoom in">+</button>
             <button id="zoom-fit-btn" class="btn btn-sm" type="button" title="Fit entire clip">Fit</button>
             <span id="zoom-readout" class="readout">100 px/s</span>
-          </div>
-          <div class="toolbar-group">
             <button id="toggle-waveform-btn" class="btn btn-sm is-active" type="button" data-panel="waveform-panel">Waveform</button>
             <button id="toggle-text-btn" class="btn btn-sm is-active" type="button" data-panel="text-panel">Transcript</button>
           </div>
