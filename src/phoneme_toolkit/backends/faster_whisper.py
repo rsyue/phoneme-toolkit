@@ -49,9 +49,11 @@ class WhisperTranscriber:
         config: TranscriptionConfig | None = None,
         *,
         model: Any | None = None,  # noqa: ANN401 -- untyped faster-whisper model or test double
+        forced_aligner: Wav2Vec2ForcedAligner | None = None,
     ) -> None:
         self._config = config or TranscriptionConfig()
         self._model = model
+        self._forced_aligner = forced_aligner
 
     def _get_model(self) -> Any:  # noqa: ANN401 -- untyped faster-whisper model instance
         if self._model is None:
@@ -79,7 +81,9 @@ class WhisperTranscriber:
         if self._config.alignment == AlignmentMode.ENERGY:
             segments = refine_word_timestamps(segments, samples, sample_rate)
         elif self._config.alignment == AlignmentMode.FORCED:
-            segments = Wav2Vec2ForcedAligner().align(segments, audio_path)
+            if self._forced_aligner is None:
+                self._forced_aligner = Wav2Vec2ForcedAligner()
+            segments = self._forced_aligner.align(segments, audio_path)
         return TranscriptResult(
             text=" ".join(seg.text for seg in segments if seg.text),
             language=str(info.language),

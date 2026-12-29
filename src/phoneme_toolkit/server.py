@@ -19,7 +19,8 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, is_acoustic_available
-from phoneme_toolkit.audio import extract_waveform
+from phoneme_toolkit.alignment import refine_word_timestamps
+from phoneme_toolkit.audio import decode_mono_audio, extract_waveform_from_samples
 from phoneme_toolkit.backends import BackendUnavailableError, create_transcriber
 from phoneme_toolkit.forced_align import (
     FORCED_ALIGN_INSTALL_HINT,
@@ -181,10 +182,15 @@ def _run_batch(
     alignment: AlignmentMode = AlignmentMode.ENERGY,
     forced_aligner: ForcedAlignerLike | None = None,
 ) -> TranscribeResponse:
-    waveform = extract_waveform(session.path)
+    samples, sample_rate = decode_mono_audio(session.path, target_sample_rate=16000)
+    waveform = extract_waveform_from_samples(samples, sample_rate)
     transcript = transcriber.transcribe(session.path, language=language)
-    if alignment == AlignmentMode.FORCED and forced_aligner is not None:
-        aligned = forced_aligner.align(transcript.segments, session.path)
+    if alignment == AlignmentMode.ENERGY:
+        refined = refine_word_timestamps(transcript.segments, samples, sample_rate)
+        transcript = transcript.model_copy(update={"segments": refined})
+    elif alignment == AlignmentMode.FORCED:
+        aligner = forced_aligner if forced_aligner is not None else Wav2Vec2ForcedAligner()
+        aligned = aligner.align(transcript.segments, session.path)
         transcript = transcript.model_copy(update={"segments": aligned})
     return TranscribeResponse(
         session_id=session.session_id,
@@ -251,13 +257,10 @@ def _register_routes(
             raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
         normalized_lang = (language or "").strip() or None
         session = store.save(data, audio.filename or "recording.bin", audio.content_type)
-        # Skip backend alignment when an injected forced aligner will run after transcription.
-        tx_alignment = (
-            AlignmentMode.NONE
-            if forced_aligner is not None and alignment == AlignmentMode.FORCED
-            else alignment
+        # Keep cached transcribers alignment-neutral so switching alignment mode reuses Whisper weights.
+        config = TranscriptionConfig(
+            model_size=model_size, backend=backend, alignment=AlignmentMode.NONE
         )
-        config = TranscriptionConfig(model_size=model_size, backend=backend, alignment=tx_alignment)
         transcriber = get_transcriber(config)
         try:
             return await run_in_threadpool(
@@ -285,12 +288,13 @@ def create_app(
     acoustic_recognizer: AcousticRecognizerLike | None = None,
     forced_aligner: ForcedAlignerLike | None = None,
 ) -> FastAPI:
-    """Create the FastAPI application serving the local web studio and API."""
+    """Create the FastAPI application serving the local web studio and API.
+
+    Optional `forced_aligner` overrides `Wav2Vec2ForcedAligner` for CTC word alignment.
+    """
     factory: TranscriberFactory = transcriber_factory or create_transcriber
     store = AudioSessionStore()
-    cache: dict[
-        tuple[BackendName, WhisperModelSize, str, str, bool, AlignmentMode], TranscriberLike
-    ] = {}
+    cache: dict[tuple[BackendName, WhisperModelSize, str, str, bool], TranscriberLike] = {}
     cache_lock = threading.Lock()
 
     def get_transcriber(config: TranscriptionConfig) -> TranscriberLike:
@@ -300,7 +304,6 @@ def create_app(
             config.device,
             config.compute_type,
             config.vad_filter,
-            config.alignment,
         )
         with cache_lock:
             if key not in cache:
@@ -316,11 +319,16 @@ def create_app(
 
     app = FastAPI(title="phoneme-toolkit", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    resolved_aligner = (
+        forced_aligner
+        if forced_aligner is not None
+        else (Wav2Vec2ForcedAligner() if is_acoustic_available() else None)
+    )
     _register_routes(
         app,
         store,
         get_transcriber,
-        acoustic_recognizer or AcousticPhonemeRecognizer(),
-        forced_aligner or (Wav2Vec2ForcedAligner() if is_acoustic_available() else None),
+        acoustic_recognizer if acoustic_recognizer is not None else AcousticPhonemeRecognizer(),
+        resolved_aligner,
     )
     return app

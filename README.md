@@ -35,7 +35,7 @@ Supported `--model` values: `tiny`, `tiny.en`, `base`, `base.en`, `small`, `smal
 
 ### Waveform & timestamp alignment
 
-Waveform extraction scales resolution with clip length (~10 ms buckets, `200`–`8000` buckets) and trims negative container priming offsets when present. By default, transcription enables voice activity filtering on `faster-whisper` (`vad_filter=True`, `min_silence_duration_ms=250`) and refines word boundaries against a short-frame RMS energy envelope on both backends (`alignment="energy"`); pass `--no-vad` or `--align none` to compare against raw Whisper timings. For connected speech, install the optional `acoustic` extra (`uv sync --extra acoustic`) and choose **Forced (Wav2Vec2)** in the toolbar or `--align forced` on the CLI to run Viterbi CTC forced alignment (`facebook/wav2vec2-base-960h`).
+Waveform extraction scales resolution with clip length (~10 ms buckets, `200`–`8000` buckets) and trims negative container priming offsets when present. By default, transcription enables voice activity filtering on `faster-whisper` (`vad_filter=True`, `min_silence_duration_ms=250`) and refines word boundaries against a short-frame RMS energy envelope on both backends (`alignment="energy"`); pass `--no-vad` or `--align none` to compare against raw Whisper timings. For connected speech, install the optional `acoustic` extra (`uv sync --extra acoustic` or `pip install 'phoneme-toolkit[acoustic]'`) and choose **Forced (Wav2Vec2)** in the **Align** dropdown or `--align forced` on the CLI to run Viterbi CTC forced alignment (`facebook/wav2vec2-base-960h`).
 
 ## Backends
 

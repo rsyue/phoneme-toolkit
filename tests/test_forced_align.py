@@ -1,13 +1,15 @@
-"""Unit tests for pure-NumPy Viterbi CTC forced alignment and API/CLI integration."""
+"""Unit tests for pure-NumPy Viterbi CTC forced alignment, API, and CLI integration."""
 
 import io
 import wave
 from pathlib import Path
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 from fastapi.testclient import TestClient
 
+from phoneme_toolkit import cli
 from phoneme_toolkit.forced_align import (
     ForcedAlignUnavailableError,
     Wav2Vec2ForcedAligner,
@@ -56,73 +58,71 @@ class _StubForcedAligner:
 def _wav_bytes() -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(16000)
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
         wav.writeframes(b"\x00\x00" * 1600)
     return buf.getvalue()
 
 
-def _synthetic_emissions(seq: list[int], vocab_size: int = 8) -> np.ndarray:
-    log_probs = np.full((len(seq), vocab_size), -8.0, dtype=np.float32)
+def _emit(seq: list[int], vocab_size: int = 8) -> npt.NDArray[np.float32]:
+    arr = np.full((len(seq), vocab_size), -8.0, dtype=np.float32)
     for t, tok in enumerate(seq):
-        log_probs[t, tok] = -0.05
-    return log_probs
+        arr[t, tok] = -0.05
+    return arr
 
 
-def test_viterbi_ctc_align_handles_double_letters_and_errors() -> None:
-    # Sequence spelling "HELLO" (H=1, E=2, L=3, O=4) with blank separating repeated L.
-    emissions = _synthetic_emissions([0, 1, 2, 3, 0, 3, 4, 0])
-    spans = viterbi_ctc_align(emissions, [1, 2, 3, 3, 4], blank_id=0)
-    assert spans == [(1, 1), (2, 2), (3, 3), (5, 5), (6, 6)]
-
+def test_viterbi_ctc_align_edges_and_errors() -> None:
+    assert viterbi_ctc_align(_emit([0, 1, 2, 3, 0, 3, 4, 0]), [1, 2, 3, 3, 4]) == [
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (5, 5),
+        (6, 6),
+    ]
+    assert viterbi_ctc_align(_emit([1], 3), [1]) == [(0, 0)]
+    assert viterbi_ctc_align(_emit([2, 0, 1, 2], 3), [0, 1], blank_id=2) == [(1, 1), (2, 2)]
+    assert viterbi_ctc_align(np.zeros((2, 4)), []) == []
     with pytest.raises(ValueError, match="fewer than"):
-        viterbi_ctc_align(np.zeros((4, 6)), [1, 2, 3, 3, 4], blank_id=0)
+        viterbi_ctc_align(np.zeros((4, 6)), [1, 2, 3, 3, 4])
+    with pytest.raises(ValueError, match="blank_id"):
+        viterbi_ctc_align(np.zeros((4, 6)), [0], blank_id=0)
     with pytest.raises(ValueError, match="2D"):
-        viterbi_ctc_align(np.zeros((4,)), [1], blank_id=0)
+        viterbi_ctc_align(np.zeros((4,)), [1])
+    bad = np.zeros((4, 6))
+    bad[0, 0] = np.nan
     with pytest.raises(ValueError, match="finite"):
-        bad = np.zeros((4, 6))
-        bad[0, 0] = np.nan
-        viterbi_ctc_align(bad, [1], blank_id=0)
+        viterbi_ctc_align(bad, [1])
 
 
-def test_align_words_from_emissions_recovers_spans_and_keeps_punctuation() -> None:
-    vocab = {"<pad>": 0, "|": 1, "H": 2, "I": 3, "G": 4, "O": 5}
-    # Frame dur = 0.1s (10 frames = 1.0s): "HI" at [1, 2], "|" at 4, "GO" at [6, 7]
-    emissions = _synthetic_emissions([0, 2, 3, 0, 1, 0, 4, 5, 0, 0], vocab_size=6)
+def test_align_words_bounds_unalignable_and_folds_case() -> None:
+    vocab = {"<pad>": 0, "|": 1, "h": 2, "i": 3, "g": 4, "o": 5, "pad": 6}
+    emissions = _emit([0, 2, 3, 0, 1, 0, 4, 5, 0, 0], vocab_size=7)
     seg = TranscriptSegment(
         id=1,
         start=0.0,
         end=1.0,
-        text="hi ... go",
+        text="HI ... GO",
         words=[
-            TranscriptWord(word="hi", start=0.0, end=0.5, probability=0.9),
-            TranscriptWord(word="...", start=0.45, end=0.55, probability=0.5),
-            TranscriptWord(word="go", start=0.5, end=1.0, probability=0.9),
+            TranscriptWord(word="HI", start=0.0, end=0.5, probability=0.9),
+            TranscriptWord(word="...", start=0.45, end=0.85, probability=0.5),
+            TranscriptWord(word="GO", start=0.5, end=1.0, probability=0.9),
         ],
     )
-    out = align_words_from_emissions([seg], emissions, vocab, duration_s=1.0, blank_id=0)[0].words
+    out = align_words_from_emissions([seg], emissions, vocab, duration_s=1.0)[0].words
     assert (out[0].start, out[0].end) == pytest.approx((0.1, 0.3), abs=0.001)
     assert (out[2].start, out[2].end) == pytest.approx((0.6, 0.8), abs=0.001)
-    assert (
-        0.0
-        <= out[0].start
-        <= out[0].end
-        <= out[1].start
-        <= out[1].end
-        <= out[2].start
-        <= out[2].end
-        <= 1.0
-    )
+    assert out[1].end <= out[2].start
+    assert align_words_from_emissions([seg], emissions[:2], vocab, duration_s=0.2) == [seg]
 
 
-def test_forced_align_missing_extra_and_server_routes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_forced_align_unavailable_server_and_cli_fast_fail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr("phoneme_toolkit.forced_align.is_acoustic_available", lambda: False)
     with pytest.raises(ForcedAlignUnavailableError, match=r"phoneme-toolkit\[acoustic\]"):
         Wav2Vec2ForcedAligner().align([], tmp_path / "audio.wav")
-
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["transcribe", str(tmp_path / "missing.wav"), "--align", "forced"])
+    assert exc.value.code == 1 and "acoustic" in capsys.readouterr().err
     with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as client:
         res = client.post(
             "/api/transcribe",
@@ -130,7 +130,6 @@ def test_forced_align_missing_extra_and_server_routes(
             data={"model_size": "tiny", "alignment": AlignmentMode.FORCED.value},
         )
         assert res.status_code == 501 and "acoustic" in res.json()["detail"]
-
     with TestClient(
         create_app(transcriber_factory=_FakeTranscriber, forced_aligner=_StubForcedAligner())
     ) as client:
