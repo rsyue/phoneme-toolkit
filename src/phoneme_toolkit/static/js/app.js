@@ -36,8 +36,9 @@ let startedAt = 0;
 let currentPeaks = [];
 let currentWords = [];
 let currentRawWords = [];
+let currentSessionId = null;
 let currentIpa = [];
-let ipaLoaded = false;
+let ipaLoadedKey = null;
 let syncingScroll = false;
 
 function setStatus(message, isError = false) {
@@ -100,24 +101,34 @@ for (const canvas of [waveformCanvas, textCanvas, ipaCanvas, rulerCanvas]) {
 }
 
 async function ensureIpaLoaded() {
-  if (ipaLoaded || !currentRawWords.length) return;
-  $("ipa-status").textContent = "Generating IPA...";
+  const mode = $("ipa-mode-select").value || "g2p";
+  const key = `${currentSessionId}:${mode}`;
+  if (ipaLoadedKey === key || (mode === "g2p" && !currentRawWords.length) || (mode === "acoustic" && !currentSessionId)) return;
+  $("ipa-status").textContent = mode === "acoustic" ? "Decoding acoustic phones..." : "Generating IPA...";
   try {
+    const body = mode === "acoustic" ? { mode, session_id: currentSessionId } : { mode, words: currentRawWords };
     const res = await fetch("/api/ipa", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ words: currentRawWords }),
+      body: JSON.stringify(body),
     });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(payload.detail || `HTTP ${res.status}`);
     currentIpa = payload.tokens || [];
-    ipaLoaded = true;
+    ipaLoadedKey = key;
     $("ipa-status").textContent = "";
     drawTimeline();
   } catch (err) {
-    $("ipa-status").textContent = `IPA error: ${err.message}`;
+    currentIpa = [];
+    $("ipa-status").textContent = err.message;
+    drawTimeline();
   }
 }
+
+$("ipa-mode-select").addEventListener("change", () => {
+  ipaLoadedKey = null;
+  if (!$("ipa-panel").classList.contains("is-hidden")) ensureIpaLoaded();
+});
 
 $("toggle-ipa-btn").addEventListener("click", async () => {
   const panel = $("ipa-panel");
@@ -182,8 +193,9 @@ function renderResult(data) {
   currentPeaks = waveform.peaks || [];
   currentRawWords = transcript.segments.flatMap((seg) => seg.words);
   currentWords = currentRawWords.map((w) => ({ label: w.word, start: w.start, end: w.end }));
+  currentSessionId = data.session_id;
   currentIpa = [];
-  ipaLoaded = false;
+  ipaLoadedKey = null;
   $("ipa-status").textContent = "";
   timeline.setDuration(waveform.duration, Math.max(1, workspace.clientWidth));
   if (!$("ipa-panel").classList.contains("is-hidden")) ensureIpaLoaded();
