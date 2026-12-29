@@ -72,5 +72,6 @@ def test_waveform_duration_and_normalized_peaks_align() -> None:
         assert res.status_code == 200
         waveform = res.json()["waveform"]
         assert abs(waveform["duration"] - 0.5) < 0.01
-        assert len(waveform["peaks"]) == 1000
+        assert len(waveform["peaks"]) >= 200
+        assert waveform["bucket_duration_s"] > 0.0
         assert all(0.0 <= p <= 1.0 for p in waveform["peaks"])

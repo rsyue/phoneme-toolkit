@@ -42,6 +42,8 @@ class TranscriptionConfig(_FrozenModel):
     compute_type: str = "int8"
     language: str | None = None
     backend: BackendName = BackendName.FASTER_WHISPER
+    vad_filter: bool = True
+    align_words: bool = True
 
 
 class TranscriptWord(_FrozenModel):
@@ -111,6 +113,7 @@ class WaveformData(_FrozenModel):
 
     duration: float = Field(ge=0.0)
     sample_rate: int = Field(gt=0)
+    bucket_duration_s: float = Field(default=0.0, ge=0.0)
     peaks: list[float]
 
 
