@@ -11,10 +11,17 @@ from pathlib import Path
 
 import uvicorn
 
-from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer
+from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, is_acoustic_available
 from phoneme_toolkit.backends import BackendUnavailableError
+from phoneme_toolkit.forced_align import FORCED_ALIGN_INSTALL_HINT, ForcedAlignUnavailableError
 from phoneme_toolkit.ipa import words_to_ipa
-from phoneme_toolkit.schemas import BackendName, IpaMode, TranscriptionConfig, WhisperModelSize
+from phoneme_toolkit.schemas import (
+    AlignmentMode,
+    BackendName,
+    IpaMode,
+    TranscriptionConfig,
+    WhisperModelSize,
+)
 from phoneme_toolkit.server import create_app
 from phoneme_toolkit.transcriber import transcribe_audio
 
@@ -52,9 +59,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Disable voice activity silence filtering (faster-whisper only).",
     )
     tx.add_argument(
-        "--no-align",
-        action="store_true",
-        help="Disable energy-based word boundary snapping.",
+        "--align",
+        type=AlignmentMode,
+        choices=list(AlignmentMode),
+        default=AlignmentMode.ENERGY,
+        help="Word alignment mode: energy (default), forced (Wav2Vec2), or none.",
     )
     tx.add_argument("--ipa", action="store_true", help="Include aligned IPA tokens in JSON.")
     tx.add_argument(
@@ -84,6 +93,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.command == "serve":
         _run_serve(args.host, args.port, open_browser=not args.no_browser)
         return
+    if args.align == AlignmentMode.FORCED and not is_acoustic_available():
+        print(f"Error: {FORCED_ALIGN_INSTALL_HINT}", file=sys.stderr)
+        sys.exit(1)
     config = TranscriptionConfig(
         model_size=args.model,
         device=args.device,
@@ -91,11 +103,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         language=args.language,
         backend=args.backend,
         vad_filter=not args.no_vad,
-        align_words=not args.no_align,
+        alignment=args.align,
     )
     try:
         result = transcribe_audio(args.audio, config=config)
-    except (FileNotFoundError, ValueError, BackendUnavailableError) as err:
+    except (
+        FileNotFoundError,
+        ValueError,
+        BackendUnavailableError,
+        ForcedAlignUnavailableError,
+    ) as err:
         print(f"Error: {err}", file=sys.stderr)
         sys.exit(1)
     if args.ipa:
