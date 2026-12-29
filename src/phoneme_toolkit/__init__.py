@@ -2,6 +2,8 @@
 
 from phoneme_toolkit.audio import decode_mono_audio, extract_waveform
 from phoneme_toolkit.schemas import (
+    ModelsResponse,
+    TranscribeResponse,
     TranscriptionConfig,
     TranscriptResult,
     TranscriptSegment,
@@ -9,10 +11,13 @@ from phoneme_toolkit.schemas import (
     WaveformData,
     WhisperModelSize,
 )
+from phoneme_toolkit.server import create_app
 from phoneme_toolkit.transcriber import WhisperTranscriber, transcribe_audio
 
 __version__ = "0.1.0"
 __all__ = [
+    "ModelsResponse",
+    "TranscribeResponse",
     "TranscriptResult",
     "TranscriptSegment",
     "TranscriptWord",
@@ -21,6 +26,7 @@ __all__ = [
     "WhisperModelSize",
     "WhisperTranscriber",
     "__version__",
+    "create_app",
     "decode_mono_audio",
     "extract_waveform",
     "transcribe_audio",

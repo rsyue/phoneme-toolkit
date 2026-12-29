@@ -60,12 +60,13 @@ class WhisperTranscriber:
             )
         return self._model
 
-    def transcribe(self, audio_path: Path) -> TranscriptResult:
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
         """Transcribe `audio_path` via PyAV decoding and return word-aligned timestamps."""
         # Pass decoded float32 samples directly so PyAV 19+ avoids faster-whisper's removed metadata_errors arg.
         samples, _ = decode_mono_audio(audio_path, target_sample_rate=16000)
+        selected_language = self._config.language if language is None else language
         raw_segments, info = self._get_model().transcribe(
-            samples, word_timestamps=True, language=self._config.language
+            samples, word_timestamps=True, language=selected_language
         )
         segments = [_convert_segment(seg) for seg in raw_segments]
         return TranscriptResult(

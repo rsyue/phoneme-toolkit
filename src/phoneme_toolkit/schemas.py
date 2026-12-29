@@ -72,3 +72,19 @@ class WaveformData(_FrozenModel):
     duration: float = Field(ge=0.0)
     sample_rate: int = Field(gt=0)
     peaks: list[float]
+
+
+class ModelsResponse(_FrozenModel):
+    """Available Whisper model sizes and the default selection."""
+
+    models: list[WhisperModelSize]
+    default_model: WhisperModelSize = WhisperModelSize.BASE
+
+
+class TranscribeResponse(_FrozenModel):
+    """Response payload returned after batch transcription completes."""
+
+    session_id: str
+    filename: str
+    transcript: TranscriptResult
+    waveform: WaveformData
