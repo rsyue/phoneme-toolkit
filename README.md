@@ -15,6 +15,11 @@ uv run phoneme-toolkit
 
 This starts a local web server at `http://127.0.0.1:8000` and opens your browser. Drag or browse an audio file, or click **Record** to capture microphone audio; batch transcription runs automatically when the file finishes loading or recording stops. Pass `--host`, `--port`, or `--no-browser` to customize the server (or run `uv run phoneme-toolkit serve --help`).
 
+### Timeline & panels
+
+- **Zoom:** use **+** / **−** / **Fit** in the toolbar or `Ctrl`/`Cmd` + mouse wheel to zoom toward the cursor down to millisecond resolution; pan with the bottom scrollbar or `Shift` + wheel.
+- **Panels:** the **Waveform** panel sits above the word-aligned **Transcript** panel and millisecond-to-second ruler. Collapse or toggle each panel independently from its header or toolbar button.
+
 For headless CLI JSON output:
 
 ```bash

@@ -30,9 +30,36 @@
       <p id="status-bar" class="status" role="status" aria-live="polite">Choose an audio file or start recording to transcribe.</p>
       <section id="result-section" class="result-panel" hidden>
         <div class="result-meta"><strong id="result-filename"></strong><span id="result-stats"></span></div>
+        <div class="timeline-toolbar" aria-label="Timeline controls">
+          <div class="toolbar-group">
+            <button id="zoom-out-btn" class="btn btn-sm" type="button" title="Zoom out">−</button>
+            <button id="zoom-in-btn" class="btn btn-sm" type="button" title="Zoom in">+</button>
+            <button id="zoom-fit-btn" class="btn btn-sm" type="button" title="Fit entire clip">Fit</button>
+            <span id="zoom-readout" class="readout">100 px/s</span>
+          </div>
+          <div class="toolbar-group">
+            <button id="toggle-waveform-btn" class="btn btn-sm is-active" type="button" data-panel="waveform-panel">Waveform</button>
+            <button id="toggle-text-btn" class="btn btn-sm is-active" type="button" data-panel="text-panel">Text</button>
+          </div>
+        </div>
+        <div id="timeline-workspace" class="timeline-workspace">
+          <article id="waveform-panel" class="track-panel">
+            <header class="track-header">
+              <button class="collapse-btn" type="button" data-collapse="waveform-body" aria-expanded="true">▾ Waveform</button>
+            </header>
+            <div id="waveform-body" class="track-body"><canvas id="waveform-canvas" class="track-canvas waveform-canvas"></canvas></div>
+          </article>
+          <article id="text-panel" class="track-panel">
+            <header class="track-header">
+              <button class="collapse-btn" type="button" data-collapse="text-body" aria-expanded="true">▾ Transcript</button>
+            </header>
+            <div id="text-body" class="track-body"><canvas id="text-canvas" class="track-canvas text-canvas"></canvas></div>
+          </article>
+          <div class="ruler-row"><canvas id="ruler-canvas" class="track-canvas ruler-canvas"></canvas></div>
+          <div id="timeline-scroll" class="timeline-scroll" aria-label="Timeline horizontal scrollbar"><div id="timeline-scroll-inner" class="timeline-scroll-inner"></div></div>
+        </div>
         <audio id="audio-player" controls preload="metadata"></audio>
         <div id="transcript-text" class="transcript-text"></div>
-        <div id="word-list" class="word-list" aria-label="Aligned word tokens"></div>
       </section>
     </main>
     <script type="module" src="/static/js/app.js"></script>
