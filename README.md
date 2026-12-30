@@ -32,6 +32,8 @@ This starts a local web server at `http://127.0.0.1:8000` and opens your browser
    - **Word G2P** (default, built in) — word-level IPA derived from the transcript text.
    - **Acoustic Phones** (optional extra) — phoneme-level IPA decoded directly from the audio via Wav2Vec2 CTC (`facebook/wav2vec2-xlsr-53-espeak-cv-ft`). Install it with `uv sync --extra acoustic` or `pip install 'phoneme-toolkit[acoustic]'` before switching modes.
 
+<p style="line-height=1.0"></p>
+
    <img src="docs/images/quickstart-ipa-acoustic.png" alt="IPA Phonetic header dropdown switched to Acoustic Phones showing phoneme-level spans" width="640" />
 
 ### Timeline & panels
@@ -68,5 +70,7 @@ uv run ci-all      # format check, lint, strict mypy, and pytest
 ```
 
 ## License
+
+Created in 2026 by Richard Samuel Yue
 
 Released under the [MIT License](LICENSE).
