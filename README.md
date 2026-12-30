@@ -1,32 +1,64 @@
-# phoneme-toolkit
+# Phoneme Toolkit
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Whisper speech-to-text toolkit powered by `faster-whisper` with word-level timestamps and waveform peak extraction.
 
+This tool is intended for linguists and voice QA practitioners. ASR models are great, but when errors inevitably come up, how can we streamline the tracking at a phoneme level of what went wrong so we can better understand why? It helps separate statistically incorrect transcription errors (e.g. piece instead of peace) from problems stemming from regional variants ("bacon" in US English sounds like "beer can" with a Jamaican accent).
+
+With timestamps aligned to both word-level and phoneme-level transcriptions, better grouping alignments can be organized into training data. Consider the classic Mandarin Chinese example:
+
+**Sentence**: 我喜欢一个人 (Wǒ xǐhuān yīgè rén)
+- **Split A (Romantic)**: 我 / 喜欢 / 一个人 (Wǒ / xǐhuān / yīgè rén)
+  - **Meaning**: "I like someone (a specific person)."
+- **Split B (Introverted)**: 我 / 喜欢 / 一个人 [待着] (Wǒ / xǐhuān / yīgè rén)
+  - **Meaning**: "I like being alone."
+
+As language evolves or domain-specific requirements become apparent, splitting ideogram-based script morphemes and handling dialectal differences becomes more important.
+
+This initial `0.1.0` release ships as a local diagnostic studio and CLI for inspecting word- and phoneme-level alignments; see the [Roadmap](#roadmap) below for planned annotation and retraining workflows.
+
+<p align="center">
+  <img src="docs/images/ui-overview.png" alt="phoneme-toolkit studio showing waveform, word transcript, and aligned IPA panels" height="240" />
+  <img src="docs/images/ui-zoomed-ipa.png" alt="Zoomed millisecond timeline with acoustic phoneme alignment" height="240" />
+</p>
+
 ## Quickstart
 
-Install from PyPI (once published) with `pip install phoneme-toolkit`, or run locally with [`uv`](https://docs.astral.sh/uv/):
+Run locally with [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
 uv sync
 uv run phoneme-toolkit
 ```
 
-This starts a local web server at `http://127.0.0.1:8000` and opens your browser. Drag or browse an audio file, or click **Record** to capture microphone audio; batch transcription runs automatically when the file finishes loading or recording stops. Pass `--host`, `--port`, or `--no-browser` to customize the server (or run `uv run phoneme-toolkit serve --help`).
+This starts a local web server at `http://127.0.0.1:8000` and opens your browser. Pass `--host`, `--port`, or `--no-browser` to customize the server (or run `uv run phoneme-toolkit serve --help`). *(PyPI package `pip install phoneme-toolkit` coming soon.)*
+
+1. **Record audio or add an audio file.** Choose **Backend**, **Model**, **Align**, and **Language** in the top bar. Then drag an audio file onto the upload zone, click **Browse Audio**, or click **Record** (and **Stop** when finished) to capture microphone audio. To try it right away, drag [`examples/sample.wav`](examples/sample.wav) onto the upload zone (or pick it via **Browse Audio**). Batch transcription starts automatically once the file loads or recording stops.
+
+   <p><img src="docs/images/quickstart-input.png" alt="Top bar controls and audio upload or microphone recording zone" width="640" /></p>
+
+2. **Activate the IPA panel.** Click **IPA** in the timeline toolbar to open the **IPA Phonetic** track aligned directly beneath **Transcript** (no re-transcription required). Collapse **Transcript** to view IPA alone, or collapse **IPA Phonetic** to view text alone.
+
+   <p><img src="docs/images/quickstart-ipa-word.png" alt="IPA toolbar toggle enabled with Word G2P phonetic track aligned beneath Transcript" width="640" /></p>
+
+3. **Switch between word-level and phoneme-level IPA.** Use the dropdown in the **IPA Phonetic** panel header to switch between:
+   - **Word G2P** (default, built in) — word-level IPA derived from the transcript text.
+   - **Acoustic Phones** (optional extra) — phoneme-level IPA decoded directly from the audio via Wav2Vec2 CTC (`facebook/wav2vec2-xlsr-53-espeak-cv-ft`). Install it with `uv sync --extra acoustic` or `pip install 'phoneme-toolkit[acoustic]'` before switching modes.
+
+   <p><img src="docs/images/quickstart-ipa-acoustic.png" alt="IPA Phonetic header dropdown switched to Acoustic Phones showing phoneme-level spans" width="640" /></p>
 
 ### Timeline & panels
 
-- **Zoom:** use **+** / **−** / **Fit** in the toolbar or `Ctrl`/`Cmd` + mouse wheel to zoom toward the cursor down to millisecond resolution; pan with the bottom scrollbar or `Shift` + wheel.
-- **Panels:** the **Waveform** panel sits above the word-aligned **Transcript** panel and millisecond-to-second ruler. Collapse or toggle each panel independently from its header or toolbar button.
-- **Playback & selection:** click anywhere in any panel or ruler to play from that timestamp with a moving playhead line; drag across any panel (or type **From** / **To** seconds) to highlight a range and click **Play Range** (toggle **Loop** as needed). Shortcuts: `Space` play/pause, `Escape` clear selection.
-- **IPA panel:** click **IPA** in the toolbar to generate word-aligned phonetic transcriptions via `POST /api/ipa` (no re-transcription required). Collapse **Transcript** to view IPA alone or collapse **IPA Phonetic** to view text alone. Add `--ipa` to `phoneme-toolkit transcribe` for IPA tokens in CLI JSON output.
-- **Acoustic phones (optional):** install the `acoustic` extra (`uv sync --extra acoustic` or `pip install 'phoneme-toolkit[acoustic]'`) to switch the IPA panel mode to **Acoustic Phones** (Wav2Vec2 CTC, `facebook/wav2vec2-xlsr-53-espeak-cv-ft`), or pass `--ipa --ipa-mode acoustic` on the CLI. Phone spans use exact Wav2Vec2 CNN frame timing (20 ms stride, 25 ms receptive field; proportional fallback otherwise) and expand onto the active RMS speech envelope so phones meet cleanly inside speech bursts while pauses remain unspanned.
+- **Zoom & pan:** use **+** / **−** / **Fit** in the toolbar or `Ctrl`/`Cmd` + mouse wheel to zoom toward the cursor down to millisecond resolution; pan with the bottom scrollbar or `Shift` + wheel.
+- **Panels:** the **Waveform** panel sits above **Transcript**, optional **IPA Phonetic**, and the millisecond-to-second ruler. Collapse or toggle each panel independently from its header or toolbar button.
+- **Playback & selection:** click anywhere in any panel or ruler to play from that timestamp with a moving playhead line; drag across any panel (or enter **From** / **To** seconds) to highlight a range and click **Play Range** (toggle **Loop** as needed). Shortcuts: `Space` play/pause, `Escape` clear selection.
+- **CLI IPA & acoustic timing:** add `--ipa` to `phoneme-toolkit transcribe` for word-level IPA tokens in JSON output, or `--ipa --ipa-mode acoustic` with the `acoustic` extra installed. Acoustic phone spans use exact Wav2Vec2 CNN frame timing (20 ms stride, 25 ms receptive field; proportional fallback otherwise) and expand onto the active RMS speech envelope so phones meet cleanly inside speech bursts while pauses remain unspanned.
 
 For headless CLI JSON output:
 
 ```bash
-uv run phoneme-toolkit transcribe sample.wav --model tiny
+uv run phoneme-toolkit transcribe examples/sample.wav --model tiny
 ```
 
 Outputs JSON with the full text, detected language, duration, segments, and word-level `start`/`end` timestamps in seconds.
@@ -43,6 +75,13 @@ Waveform extraction scales resolution with clip length (~10 ms buckets, `200`–
 
 To integrate another STT model, add a member to `BackendName` in `src/phoneme_toolkit/schemas.py`, implement the `Transcriber` protocol (`transcribe(audio_path: Path, *, language: str | None = None) -> TranscriptResult` from `src/phoneme_toolkit/backends/base.py`) in a new module under `src/phoneme_toolkit/backends/`, and register it in `src/phoneme_toolkit/backends/__init__.py`.
 
+## Roadmap
+
+- **Annotation & retraining export:** tag incorrect phones or word transcriptions, enter corrections, and export datasets for RL negative-reinforcement and fine-tuning workflows.
+- **Hardening & concurrency:** cap upload sizes and restrict media types ([#20](https://github.com/rsyue/phoneme-toolkit/issues/20)), prevent stale `/api/ipa` races ([#29](https://github.com/rsyue/phoneme-toolkit/issues/29)), and decode audio once per request ([#16](https://github.com/rsyue/phoneme-toolkit/issues/16)).
+- **Long-clip forced alignment:** segment Wav2Vec2 CTC alignment for longer recordings and share model loaders ([#45](https://github.com/rsyue/phoneme-toolkit/issues/45)).
+- **PyPI release:** publish `phoneme-toolkit` to PyPI and switch README images to pinned release URLs ([#54](https://github.com/rsyue/phoneme-toolkit/issues/54)).
+
 ## Development
 
 ```bash
@@ -51,4 +90,6 @@ uv run ci-all      # format check, lint, strict mypy, and pytest
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Created in 2026 by Richard Samuel Yue
+
+Released under the [MIT License](LICENSE). Bundled [`examples/sample.wav`](examples/sample.wav) is dedicated to the public domain under CC0 1.0 (via Wikimedia Commons).
