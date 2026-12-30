@@ -5,8 +5,8 @@
 Whisper speech-to-text toolkit powered by `faster-whisper` with word-level timestamps and waveform peak extraction.
 
 <p align="center">
-  <img src="docs/images/ui-overview.png" alt="phoneme-toolkit studio showing waveform, word transcript, and aligned IPA panels" width="440" />
-  <img src="docs/images/ui-zoomed-ipa.png" alt="Zoomed millisecond timeline with acoustic phoneme alignment" width="440" />
+  <img src="docs/images/ui-overview.png" alt="phoneme-toolkit studio showing waveform, word transcript, and aligned IPA panels" height="240" />
+  <img src="docs/images/ui-zoomed-ipa.png" alt="Zoomed millisecond timeline with acoustic phoneme alignment" height="240" />
 </p>
 
 ## Quickstart
@@ -24,7 +24,7 @@ This starts a local web server at `http://127.0.0.1:8000` and opens your browser
 
    <img src="docs/images/quickstart-input.png" alt="Top bar controls and audio upload or microphone recording zone" width="640" />
 
-2. **Activate the IPA panel.** Click **IPA** in the timeline toolbar to open the **IPA Phonetic** track aligned directly beneath **Transcript** via `POST /api/ipa` (no re-transcription required). Collapse **Transcript** to view IPA alone, or collapse **IPA Phonetic** to view text alone.
+2. **Activate the IPA panel.** Click **IPA** in the timeline toolbar to open the **IPA Phonetic** track aligned directly beneath **Transcript** (no re-transcription required). Collapse **Transcript** to view IPA alone, or collapse **IPA Phonetic** to view text alone.
 
    <img src="docs/images/quickstart-ipa-word.png" alt="IPA toolbar toggle enabled with Word G2P phonetic track aligned beneath Transcript" width="640" />
 
