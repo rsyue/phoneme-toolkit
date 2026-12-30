@@ -22,19 +22,17 @@ This starts a local web server at `http://127.0.0.1:8000` and opens your browser
 
 1. **Record audio or add an audio file.** Choose **Backend**, **Model**, **Align**, and **Language** in the top bar. Then drag an audio file onto the upload zone, click **Browse Audio**, or click **Record** (and **Stop** when finished) to capture microphone audio. Batch transcription starts automatically once the file loads or recording stops.
 
-   <img src="docs/images/quickstart-input.png" alt="Top bar controls and audio upload or microphone recording zone" width="640" />
+   <p><img src="docs/images/quickstart-input.png" alt="Top bar controls and audio upload or microphone recording zone" width="640" /></p>
 
 2. **Activate the IPA panel.** Click **IPA** in the timeline toolbar to open the **IPA Phonetic** track aligned directly beneath **Transcript** (no re-transcription required). Collapse **Transcript** to view IPA alone, or collapse **IPA Phonetic** to view text alone.
 
-   <img src="docs/images/quickstart-ipa-word.png" alt="IPA toolbar toggle enabled with Word G2P phonetic track aligned beneath Transcript" width="640" />
+   <p><img src="docs/images/quickstart-ipa-word.png" alt="IPA toolbar toggle enabled with Word G2P phonetic track aligned beneath Transcript" width="640" /></p>
 
 3. **Switch between word-level and phoneme-level IPA.** Use the dropdown in the **IPA Phonetic** panel header to switch between:
    - **Word G2P** (default, built in) — word-level IPA derived from the transcript text.
    - **Acoustic Phones** (optional extra) — phoneme-level IPA decoded directly from the audio via Wav2Vec2 CTC (`facebook/wav2vec2-xlsr-53-espeak-cv-ft`). Install it with `uv sync --extra acoustic` or `pip install 'phoneme-toolkit[acoustic]'` before switching modes.
 
-<p style="line-height=1.0"></p>
-
-   <img src="docs/images/quickstart-ipa-acoustic.png" alt="IPA Phonetic header dropdown switched to Acoustic Phones showing phoneme-level spans" width="640" />
+   <p><img src="docs/images/quickstart-ipa-acoustic.png" alt="IPA Phonetic header dropdown switched to Acoustic Phones showing phoneme-level spans" width="640" /></p>
 
 ### Timeline & panels
 
