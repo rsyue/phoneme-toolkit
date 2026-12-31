@@ -5,7 +5,7 @@ from __future__ import annotations
 import mimetypes
 import re
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from phoneme_toolkit.acoustic_ipa import (
@@ -55,6 +55,7 @@ from phoneme_toolkit.schemas import (
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
+_STREAM_CHUNK_BYTES = 64 * 1024
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 _SAFE_SUFFIX_RE = re.compile(r"\.[a-z0-9]{1,8}")
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -253,6 +254,18 @@ def _parse_byte_range(header: str, file_size: int) -> tuple[int, int] | None:
     return start, min(end, file_size - 1)
 
 
+def _iter_file_range(path: Path, start: int, length: int) -> Iterator[bytes]:
+    remaining = length
+    with path.open("rb") as handle:
+        handle.seek(start)
+        while remaining > 0:
+            chunk = handle.read(min(_STREAM_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+
+
 def _range_response(session: AudioSession, range_header: str) -> Response:
     file_size = session.path.stat().st_size
     parsed = _parse_byte_range(range_header, file_size)
@@ -266,17 +279,15 @@ def _range_response(session: AudioSession, range_header: str) -> Response:
             },
         )
     start, end = parsed
-    with session.path.open("rb") as handle:
-        handle.seek(start)
-        chunk = handle.read(end - start + 1)
-    return Response(
-        content=chunk,
+    length = end - start + 1
+    return StreamingResponse(
+        _iter_file_range(session.path, start, length),
         status_code=206,
         media_type=session.media_type,
         headers={
             "Accept-Ranges": "bytes",
             "Content-Range": f"bytes {start}-{end}/{file_size}",
-            "Content-Length": str(len(chunk)),
+            "Content-Length": str(length),
             "X-Content-Type-Options": "nosniff",
         },
     )
