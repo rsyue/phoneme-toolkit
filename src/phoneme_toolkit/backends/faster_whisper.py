@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from faster_whisper import WhisperModel
 
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
+from phoneme_toolkit.backends.base import validate_sample_inputs
+
+if TYPE_CHECKING:
+    import numpy as np
+    import numpy.typing as npt
 from phoneme_toolkit.forced_align import Wav2Vec2ForcedAligner
 from phoneme_toolkit.schemas import (
     AlignmentMode,
@@ -65,10 +70,16 @@ class WhisperTranscriber:
             )
         return self._model
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
-        """Transcribe `audio_path` via PyAV decoding and return word-aligned timestamps."""
-        # Pass decoded float32 samples directly so PyAV 19+ avoids faster-whisper's removed metadata_errors arg.
-        samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
+    def transcribe_samples(
+        self,
+        samples: npt.NDArray[np.float32],
+        sample_rate: int,
+        *,
+        language: str | None = None,
+        audio_path: Path | None = None,
+    ) -> TranscriptResult:
+        """Transcribe pre-decoded 16 kHz mono samples; pass `audio_path` when `alignment='forced'`."""
+        validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
         selected_language = self._config.language if language is None else language
         raw_segments, info = self._get_model().transcribe(
             samples,
@@ -81,6 +92,7 @@ class WhisperTranscriber:
         if self._config.alignment == AlignmentMode.ENERGY:
             segments = refine_word_timestamps(segments, samples, sample_rate)
         elif self._config.alignment == AlignmentMode.FORCED:
+            assert audio_path is not None  # noqa: S101 -- guaranteed by validate_sample_inputs
             if self._forced_aligner is None:
                 self._forced_aligner = Wav2Vec2ForcedAligner()
             segments = self._forced_aligner.align(segments, audio_path)
@@ -91,4 +103,12 @@ class WhisperTranscriber:
             duration=float(samples.size / sample_rate),
             model_size=self._config.model_size,
             segments=segments,
+        )
+
+    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
+        """Transcribe `audio_path` via PyAV decoding and return word-aligned timestamps."""
+        # Pass decoded float32 samples directly so PyAV 19+ avoids faster-whisper's removed metadata_errors arg.
+        samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
+        return self.transcribe_samples(
+            samples, sample_rate, language=language, audio_path=audio_path
         )

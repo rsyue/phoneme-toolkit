@@ -2,12 +2,16 @@
 
 import io
 import wave
+from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+import numpy.typing as npt
 import pytest
 from fastapi.testclient import TestClient
 
-from phoneme_toolkit.backends import BackendUnavailableError
+from phoneme_toolkit.audio import decode_mono_audio as real_decode_mono_audio
+from phoneme_toolkit.backends import BackendUnavailableError, WhisperTranscriber
 from phoneme_toolkit.schemas import (
     TranscriptionConfig,
     TranscriptResult,
@@ -226,3 +230,63 @@ def test_failed_transcription_cleans_up_session_and_entry(
         )
         assert res.status_code == 500
         assert list(stores[-1]._root.iterdir()) == [] and stores[-1]._sessions == {}
+
+
+def test_run_batch_decodes_audio_once_with_sample_transcriber(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @dataclass
+    class _Info:
+        language: str = "en"
+        language_probability: float = 0.99
+
+    class _FakeWhisperModel:
+        def __init__(self) -> None:
+            self.received_dtype: str | None = None
+
+        def transcribe(
+            self,
+            audio: npt.NDArray[np.float32],
+            *,
+            word_timestamps: bool,
+            language: str | None,
+            vad_filter: bool,
+            vad_parameters: dict[str, int] | None,
+        ) -> tuple[list[object], _Info]:
+            assert word_timestamps and audio.ndim == 1
+            self.received_dtype = str(audio.dtype)
+            return [], _Info()
+
+    server_calls: list[Path] = []
+    backend_calls: list[Path] = []
+    fake_model = _FakeWhisperModel()
+
+    def _spy_server_decode(
+        path: Path, target_sample_rate: int = 16000
+    ) -> tuple[npt.NDArray[np.float32], int]:
+        server_calls.append(path)
+        return real_decode_mono_audio(path, target_sample_rate=target_sample_rate)
+
+    def _spy_backend_decode(
+        path: Path, target_sample_rate: int = 16000
+    ) -> tuple[npt.NDArray[np.float32], int]:
+        backend_calls.append(path)
+        return real_decode_mono_audio(path, target_sample_rate=target_sample_rate)
+
+    monkeypatch.setattr("phoneme_toolkit.server.decode_mono_audio", _spy_server_decode)
+    monkeypatch.setattr(
+        "phoneme_toolkit.backends.faster_whisper.decode_mono_audio", _spy_backend_decode
+    )
+
+    def _factory(config: TranscriptionConfig) -> WhisperTranscriber:
+        return WhisperTranscriber(config, model=fake_model)
+
+    with TestClient(create_app(transcriber_factory=_factory)) as client:
+        res = client.post(
+            "/api/transcribe",
+            files={"audio": ("once.wav", _make_wav_bytes(), "audio/wav")},
+            data={"model_size": "tiny"},
+        )
+        assert res.status_code == 200
+    assert len(server_calls) == 1 and backend_calls == []
+    assert fake_model.received_dtype == "float32"

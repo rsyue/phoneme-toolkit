@@ -3,7 +3,7 @@
 import io
 import wave
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -13,11 +13,19 @@ from fastapi.testclient import TestClient
 from phoneme_toolkit.backends import (
     BackendUnavailableError,
     OpenAIWhisperTranscriber,
+    SampleTranscriber,
     Transcriber,
     WhisperTranscriber,
+    backend_install_hint,
     create_transcriber,
+    is_backend_available,
 )
-from phoneme_toolkit.schemas import BackendName, TranscriptionConfig, WhisperModelSize
+from phoneme_toolkit.schemas import (
+    AlignmentMode,
+    BackendName,
+    TranscriptionConfig,
+    WhisperModelSize,
+)
 from phoneme_toolkit.server import create_app
 
 
@@ -58,7 +66,9 @@ def test_factory_dispatch_and_protocol_conformance() -> None:
     fw = create_transcriber(TranscriptionConfig(backend=BackendName.FASTER_WHISPER))
     ow = create_transcriber(TranscriptionConfig(backend=BackendName.OPENAI_WHISPER))
     assert isinstance(fw, WhisperTranscriber) and isinstance(fw, Transcriber)
+    assert isinstance(fw, SampleTranscriber)
     assert isinstance(ow, OpenAIWhisperTranscriber) and isinstance(ow, Transcriber)
+    assert isinstance(ow, SampleTranscriber)
 
 
 def test_openai_whisper_normalizes_dict_output(tmp_path: Path) -> None:
@@ -81,11 +91,56 @@ def test_missing_openai_whisper_extra_errors_cleanly(
     with pytest.raises(BackendUnavailableError, match=r"phoneme-toolkit\[openai-whisper\]"):
         OpenAIWhisperTranscriber().transcribe(tmp_path / "sample.wav")
 
+    saved = False
+
+    async def _fail_save(*_args: object, **_kwargs: object) -> object:
+        nonlocal saved
+        saved = True
+        raise AssertionError("upload should not be saved for unavailable backend")
+
+    monkeypatch.setattr("phoneme_toolkit.server._stream_upload_to_store", _fail_save)
     with TestClient(create_app()) as client:
-        assert "openai-whisper" in client.get("/api/models").json()["backends"]
+        models_body = client.get("/api/models").json()
+        assert "openai-whisper" in models_body["backends"]
+        assert models_body["available_backends"] == ["faster-whisper"]
         res = client.post(
             "/api/transcribe",
             files={"audio": ("s.wav", _wav_bytes(), "audio/wav")},
             data={"model_size": "tiny", "backend": "openai-whisper"},
         )
         assert res.status_code == 501 and "openai-whisper" in res.json()["detail"]
+    assert not saved
+
+
+def test_backend_availability_explicit_and_import_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="Unsupported transcription backend"):
+        is_backend_available(cast(BackendName, "unknown"))
+    with pytest.raises(ValueError, match="Unsupported transcription backend"):
+        backend_install_hint(cast(BackendName, "unknown"))
+    assert "openai-whisper" in backend_install_hint(BackendName.OPENAI_WHISPER)
+
+    monkeypatch.setattr(
+        "phoneme_toolkit.backends.openai_whisper.is_openai_whisper_available", lambda: True
+    )
+
+    def _broken_import(_name: str) -> object:
+        raise ImportError("missing transitive dep")
+
+    monkeypatch.setattr(
+        "phoneme_toolkit.backends.openai_whisper.importlib.import_module", _broken_import
+    )
+    with pytest.raises(BackendUnavailableError, match=r"phoneme-toolkit\[openai-whisper\]") as exc:
+        OpenAIWhisperTranscriber()._get_model()
+    assert "missing transitive dep" not in str(exc.value)
+    assert isinstance(exc.value.__cause__, ImportError)
+
+    samples = np.zeros(1600, dtype=np.float32)
+    with pytest.raises(ValueError, match="16000 Hz"):
+        OpenAIWhisperTranscriber().transcribe_samples(samples, 44100)
+    forced_cfg = TranscriptionConfig(
+        backend=BackendName.OPENAI_WHISPER, alignment=AlignmentMode.FORCED
+    )
+    with pytest.raises(ValueError, match="audio_path is required"):
+        OpenAIWhisperTranscriber(forced_cfg).transcribe_samples(samples, 16000)
