@@ -26,6 +26,7 @@ from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio, extract_waveform_from_samples
 from phoneme_toolkit.backends import (
     BackendUnavailableError,
+    ForcedAlignerLike,
     SampleTranscriber,
     available_backends,
     backend_install_hint,
@@ -49,7 +50,6 @@ from phoneme_toolkit.schemas import (
     TranscribeResponse,
     TranscriptionConfig,
     TranscriptResult,
-    TranscriptSegment,
     WhisperModelSize,
 )
 
@@ -148,14 +148,6 @@ class AcousticRecognizerLike(Protocol):
     """Minimal interface expected from acoustic phoneme recognizers."""
 
     def recognize(self, audio_path: Path) -> list[IpaToken]: ...
-
-
-class ForcedAlignerLike(Protocol):
-    """Minimal interface expected from forced word aligners."""
-
-    def align(
-        self, segments: list[TranscriptSegment], audio_path: Path
-    ) -> list[TranscriptSegment]: ...
 
 
 TranscriberFactory = Callable[[TranscriptionConfig], TranscriberLike]
@@ -441,6 +433,7 @@ def _register_routes(
         language: Annotated[str | None, Form()] = None,
         backend: Annotated[BackendName, Form()] = BackendName.FASTER_WHISPER,
         alignment: Annotated[AlignmentMode, Form()] = AlignmentMode.ENERGY,
+        vad_filter: Annotated[bool, Form()] = True,
     ) -> TranscribeResponse:
         await run_in_threadpool(_check_backend_available, backend, check_backend_availability)
         _check_forced_available(alignment, forced_aligner)
@@ -449,7 +442,10 @@ def _register_routes(
         session = await _stream_upload_to_store(audio, store, max_upload_bytes)
         # Keep cached transcribers alignment-neutral so switching alignment mode reuses Whisper weights.
         config = TranscriptionConfig(
-            model_size=model_size, backend=backend, alignment=AlignmentMode.NONE
+            model_size=model_size,
+            backend=backend,
+            alignment=AlignmentMode.NONE,
+            vad_filter=vad_filter,
         )
         succeeded = False
         try:

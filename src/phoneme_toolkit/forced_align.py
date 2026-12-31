@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import importlib
 import logging
 import math
-import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 from phoneme_toolkit import acoustic_ipa
+from phoneme_toolkit._wav2vec2 import Wav2Vec2ModelLoader
+from phoneme_toolkit.alignment import clamp_round_pair
 from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.schemas import TranscriptSegment, TranscriptWord
 
@@ -24,6 +23,7 @@ FORCED_ALIGN_INSTALL_HINT = (
     "Install it with: pip install 'phoneme-toolkit[acoustic]' or uv sync --extra acoustic"
 )
 _MAX_DP_CELLS = 50_000_000
+_SEGMENT_PAD_S = 0.25
 LogProbArray = npt.NDArray[np.float64] | npt.NDArray[np.float32]
 
 
@@ -101,6 +101,18 @@ def _extract_spans(
     return [(int(starts[i]), int(ends[i])) for i in range(num_tokens)]
 
 
+def _viterbi_ctc_align_validated(
+    probs: npt.NDArray[np.float64], token_ids: Sequence[int], blank_id: int
+) -> list[tuple[int, int]]:
+    if not token_ids:
+        return []
+    state_tokens = np.full(2 * len(token_ids) + 1, blank_id, dtype=np.int64)
+    for idx, tid in enumerate(token_ids):
+        state_tokens[2 * idx + 1] = tid
+    scores, back = _run_viterbi_dp(probs, state_tokens, blank_id)
+    return _extract_spans(scores, back, len(token_ids))
+
+
 def viterbi_ctc_align(
     log_probs: LogProbArray, token_ids: Sequence[int], *, blank_id: int = 0
 ) -> list[tuple[int, int]]:
@@ -111,13 +123,7 @@ def viterbi_ctc_align(
     pairs. Raises `ValueError` on invalid inputs, frame shortages, or budget overflow.
     """
     probs = _validate_ctc_inputs(log_probs, token_ids, blank_id)
-    if not token_ids:
-        return []
-    state_tokens = np.full(2 * len(token_ids) + 1, blank_id, dtype=np.int64)
-    for idx, tid in enumerate(token_ids):
-        state_tokens[2 * idx + 1] = tid
-    scores, back = _run_viterbi_dp(probs, state_tokens, blank_id)
-    return _extract_spans(scores, back, len(token_ids))
+    return _viterbi_ctc_align_validated(probs, token_ids, blank_id)
 
 
 def _tokenize_words(
@@ -151,12 +157,8 @@ def _tokenize_words(
     return token_ids, word_slices
 
 
-def _clamp_pair(start: float, end: float, prev_end: float, max_end: float) -> tuple[float, float]:
-    # Clamp monotonically at 0.1 ms precision; round(..., 9) avoids float drift before ceil/floor.
-    s_raw = start if math.isfinite(start) else prev_end
-    e_raw = end if math.isfinite(end) else max_end
-    s = max(prev_end, min(max_end, math.ceil(round(s_raw * 1e4, 9)) / 1e4))
-    return s, max(s, min(max_end, math.floor(round(e_raw * 1e4, 9)) / 1e4))
+def _floor_4(value: float) -> float:
+    return math.floor(round(value * 1e4, 9)) / 1e4
 
 
 def _rebuild_segments(
@@ -171,8 +173,10 @@ def _rebuild_segments(
             seg_prev = seg_words[-1].end
             upd = {"start": seg_words[0].start, "end": seg_prev, "words": seg_words}
         else:
-            cap = aligned_words[cursor].start if cursor < len(aligned_words) else duration_s
-            s, seg_prev = _clamp_pair(seg.start, seg.end, seg_prev, cap)
+            cap = _floor_4(
+                aligned_words[cursor].start if cursor < len(aligned_words) else duration_s
+            )
+            s, seg_prev = clamp_round_pair(seg.start, seg.end, seg_prev, max(seg_prev, cap))
             upd = {"start": s, "end": seg_prev}
         result.append(seg.model_copy(update=upd))
     return result
@@ -209,24 +213,27 @@ def align_words_from_emissions(
     if probs.shape[0] < _min_ctc_frames(token_ids):
         logger.warning("Skipping forced alignment: fewer emission frames than required.")
         return list(segments)
-    spans, frame_s = (
-        viterbi_ctc_align(probs, token_ids, blank_id=blank_id),
-        (duration_s / probs.shape[0]),
-    )
-    limits, upcoming = [duration_s] * len(flat_words), duration_s
+    if probs.shape[0] * (2 * len(token_ids) + 1) > _MAX_DP_CELLS:
+        raise ValueError("Alignment trellis exceeds maximum frame/state budget.")
+    spans = _viterbi_ctc_align_validated(probs, token_ids, blank_id)
+    frame_s = duration_s / probs.shape[0]
+    limits, upcoming = [_floor_4(duration_s)] * len(flat_words), _floor_4(duration_s)
     for idx in range(len(flat_words) - 1, -1, -1):
         limits[idx] = upcoming
         slc = word_slices[idx]
         if slc is not None:
-            upcoming = spans[slc[0]][0] * frame_s
+            upcoming = _floor_4(spans[slc[0]][0] * frame_s)
     aligned_words: list[TranscriptWord] = []
     prev_end = 0.0
     for idx, (word, slc) in enumerate(zip(flat_words, word_slices, strict=True)):
         if slc is None:
-            s, e = _clamp_pair(word.start, word.end, prev_end, limits[idx])
+            s, e = clamp_round_pair(word.start, word.end, prev_end, max(prev_end, limits[idx]))
         else:
-            s, e = _clamp_pair(
-                spans[slc[0]][0] * frame_s, (spans[slc[1]][1] + 1) * frame_s, prev_end, duration_s
+            s, e = clamp_round_pair(
+                spans[slc[0]][0] * frame_s,
+                (spans[slc[1]][1] + 1) * frame_s,
+                prev_end,
+                duration_s,
             )
         aligned_words.append(word.model_copy(update={"start": s, "end": e}))
         prev_end = e
@@ -238,49 +245,83 @@ class Wav2Vec2ForcedAligner:
 
     def __init__(self, model_id: str = DEFAULT_FORCED_ALIGN_MODEL) -> None:
         self.model_id = model_id
-        self._lock, self._infer_lock = threading.Lock(), threading.Lock()
-        self._torch: Any = None  # noqa: ANN401 -- optional torch module
-        self._processor: Any = None  # noqa: ANN401 -- optional transformers processor
-        self._model: Any = None  # noqa: ANN401 -- optional transformers CTC model
+        self._loader = Wav2Vec2ModelLoader(
+            model_id,
+            is_available=acoustic_ipa.is_acoustic_available,
+            unavailable_error=ForcedAlignUnavailableError,
+            install_hint=FORCED_ALIGN_INSTALL_HINT,
+        )
 
-    def _load(self) -> None:
-        if self._model is not None:
-            return
-        with self._lock:
-            if self._model is not None:
-                return
-            if not acoustic_ipa.is_acoustic_available():
-                raise ForcedAlignUnavailableError(FORCED_ALIGN_INSTALL_HINT)
-            try:
-                torch_mod = importlib.import_module("torch")
-                tf_mod = importlib.import_module("transformers")
-            except ImportError as err:
-                raise ForcedAlignUnavailableError(FORCED_ALIGN_INSTALL_HINT) from err
-            processor = tf_mod.AutoProcessor.from_pretrained(self.model_id, trust_remote_code=False)
-            model = tf_mod.Wav2Vec2ForCTC.from_pretrained(self.model_id, trust_remote_code=False)
-            model.eval()
-            self._torch, self._processor, self._model = torch_mod, processor, model
+    def _align_segment_window(
+        self,
+        seg: TranscriptSegment,
+        samples: npt.NDArray[np.float32],
+        sample_rate: int,
+        duration_s: float,
+        prev_end: float,
+    ) -> TranscriptSegment:
+        if not seg.words:
+            s, e = clamp_round_pair(seg.start, seg.end, prev_end, duration_s)
+            return seg.model_copy(update={"start": s, "end": e})
+        win_start = max(prev_end, seg.words[0].start - _SEGMENT_PAD_S)
+        win_end = min(duration_s, max(seg.words[-1].end + _SEGMENT_PAD_S, win_start + 0.05))
+        i0 = max(0, int(win_start * sample_rate))
+        i1 = min(samples.size, max(i0 + 1, int(math.ceil(win_end * sample_rate))))
+        actual_start = i0 / sample_rate
+        actual_dur = (i1 - i0) / sample_rate
+        shifted_words = [
+            w.model_copy(
+                update={
+                    "start": max(0.0, w.start - actual_start),
+                    "end": max(max(0.0, w.start - actual_start), w.end - actual_start),
+                }
+            )
+            for w in seg.words
+        ]
+        shifted_seg = seg.model_copy(
+            update={"start": 0.0, "end": shifted_words[-1].end, "words": shifted_words}
+        )
+        log_probs, loaded = self._loader.predict_log_probs(samples[i0:i1], sample_rate)
+        try:
+            aligned_local = align_words_from_emissions(
+                [shifted_seg], log_probs, loaded.vocab, actual_dur, blank_id=loaded.blank_id
+            )[0]
+        except ValueError as err:
+            if "fewer than" in str(err) or "budget" in str(err):
+                logger.warning("Skipping forced alignment for segment %s: %s", seg.id, err)
+                aligned_local = shifted_seg
+            else:
+                raise
+        out_words: list[TranscriptWord] = []
+        cursor_end = prev_end
+        for w in aligned_local.words:
+            s, e = clamp_round_pair(
+                w.start + actual_start, w.end + actual_start, cursor_end, duration_s
+            )
+            out_words.append(w.model_copy(update={"start": s, "end": e}))
+            cursor_end = e
+        return seg.model_copy(
+            update={"start": out_words[0].start, "end": out_words[-1].end, "words": out_words}
+        )
 
     def align(
         self, segments: Sequence[TranscriptSegment], audio_path: Path
     ) -> list[TranscriptSegment]:
-        """Align `segments` against 16 kHz mono Wav2Vec2 CTC emissions from `audio_path`."""
-        self._load()
+        """Align `segments` per Whisper segment window against 16 kHz Wav2Vec2 CTC emissions.
+
+        Raises `ForcedAlignUnavailableError` if the `acoustic` extra is missing or broken,
+        `RuntimeError` if the model config lacks a CTC blank/pad token ID, and
+        `FileNotFoundError`/`ValueError` if `audio_path` cannot be decoded.
+        """
+        self._loader.load()
         if not any(seg.words for seg in segments):
             return list(segments)
         samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
-        with self._infer_lock:
-            inputs = self._processor(samples, sampling_rate=sample_rate, return_tensors="pt")
-            with self._torch.no_grad():
-                logits = self._model(inputs.input_values).logits[0]
-                log_probs = self._torch.log_softmax(logits, dim=-1).cpu().numpy()
-        vocab = {str(tok): int(idx) for tok, idx in self._processor.tokenizer.get_vocab().items()}
-        pad_id = getattr(self._processor.tokenizer, "pad_token_id", None)
-        if pad_id is None:
-            pad_id = getattr(getattr(self._model, "config", None), "pad_token_id", None)
-        pad_id = vocab.get("<pad>") if pad_id is None else pad_id
-        if pad_id is None:
-            raise ValueError(f"Could not determine CTC blank/pad token id for {self.model_id}.")
-        return align_words_from_emissions(
-            segments, log_probs, vocab, float(samples.size / sample_rate), blank_id=int(pad_id)
-        )
+        duration_s = float(samples.size / sample_rate)
+        result: list[TranscriptSegment] = []
+        prev_end = 0.0
+        for seg in segments:
+            aligned = self._align_segment_window(seg, samples, sample_rate, duration_s, prev_end)
+            result.append(aligned)
+            prev_end = aligned.end
+        return result

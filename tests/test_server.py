@@ -122,11 +122,12 @@ def test_upload_validation_sanitization_and_store_cleanup() -> None:
         res = client.post(
             "/api/transcribe",
             files={"audio": ("../../clip.wav", _make_wav_bytes(), "audio/wav")},
-            data={"model_size": "tiny", "language": "   "},
+            data={"model_size": "tiny", "language": "   ", "vad_filter": "false"},
         )
         assert res.status_code == 200
         assert res.json()["filename"] == "clip.wav"
         assert seen[-1].called and seen[-1].last_language is None
+        assert seen[-1]._config.vad_filter is False
 
 
 def _make_captured_store(mp: pytest.MonkeyPatch) -> list[AudioSessionStore]:

@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-import importlib
 import importlib.util
 import math
-import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
-from phoneme_toolkit.alignment import AlignmentParams, compute_activity_mask, compute_rms_envelope
+from phoneme_toolkit._wav2vec2 import Wav2Vec2ModelLoader
+from phoneme_toolkit.alignment import (
+    AlignmentParams,
+    clamp_round_pair,
+    compute_activity_mask,
+    compute_rms_envelope,
+)
 from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.schemas import IpaToken
 
@@ -77,7 +80,8 @@ def decode_ctc_spans(
 
     When `sample_rate == 16000` and `num_samples` matches Wav2Vec2's 320-sample CNN
     stride and 400-sample receptive field (within 1 frame), computes exact CNN frame
-    bounds clamped to `[0, duration_s]`; otherwise distributes frames proportionally.
+    bounds clamped to `[0, duration_s]` (including the 5 ms receptive-field overlap
+    tail on adjacent phones); otherwise distributes frames proportionally.
     """
     if sample_rate <= 0:
         raise ValueError(f"sample_rate must be positive, got {sample_rate}")
@@ -102,19 +106,11 @@ def decode_ctc_spans(
     return spans
 
 
-def _clamp_round_pair(
-    start: float, end: float, prev_end: float, max_end: float
-) -> tuple[float, float]:
-    # Clamp non-decreasing bounds at 0.1 ms precision; round(..., 9) avoids float drift.
-    s_raw = start if math.isfinite(start) else prev_end
-    e_raw = end if math.isfinite(end) else max_end
-    s = max(prev_end, min(max_end, math.ceil(round(s_raw * 1e4, 9)) / 1e4))
-    return s, max(s, min(max_end, math.floor(round(e_raw * 1e4, 9)) / 1e4))
-
-
 def _time_to_frame(time_s: float, hop_s: float, num_frames: int) -> int:
-    if not math.isfinite(time_s) or time_s <= 0.0:
+    if math.isnan(time_s) or time_s <= 0.0:
         return 0
+    if math.isinf(time_s):
+        return num_frames - 1
     return max(0, min(num_frames - 1, int(time_s / hop_s)))
 
 
@@ -248,7 +244,7 @@ def align_acoustic_phones(
     for idx, phone in enumerate(phones):
         cap = duration_s if idx == len(phones) - 1 else min(duration_s, max(prev_end, ends[idx]))
         s_in = prev_end if flush[idx] else starts[idx]
-        s, e = _clamp_round_pair(s_in, ends[idx], prev_end, cap)
+        s, e = clamp_round_pair(s_in, ends[idx], prev_end, cap)
         aligned.append(phone.model_copy(update={"start": s, "end": e}))
         prev_end = e
     return aligned
@@ -259,58 +255,24 @@ class AcousticPhonemeRecognizer:
 
     def __init__(self, model_id: str = DEFAULT_ACOUSTIC_MODEL) -> None:
         self.model_id = model_id
-        self._lock, self._infer_lock = threading.Lock(), threading.Lock()
-        self._torch: Any = None  # noqa: ANN401 -- optional torch module
-        self._processor: Any = None  # noqa: ANN401 -- optional transformers processor
-        self._id_to_token: dict[int, str] = {}
-        self._blank_id = 0
-        self._model: Any = None  # noqa: ANN401 -- optional transformers CTC model
-
-    def _load(self) -> None:
-        if self._model is not None:
-            return
-        with self._lock:
-            if self._model is not None:
-                return
-            if not is_acoustic_available():
-                raise AcousticUnavailableError(ACOUSTIC_INSTALL_HINT)
-            try:
-                torch_mod = importlib.import_module("torch")
-                tf_mod = importlib.import_module("transformers")
-            except (ImportError, OSError) as err:
-                raise AcousticUnavailableError(f"{ACOUSTIC_INSTALL_HINT} ({err})") from err
-            processor = tf_mod.AutoProcessor.from_pretrained(self.model_id, trust_remote_code=False)
-            model = tf_mod.Wav2Vec2ForCTC.from_pretrained(self.model_id, trust_remote_code=False)
-            model.eval()
-            vocab = {str(tok): int(idx) for tok, idx in processor.tokenizer.get_vocab().items()}
-            pad_id = getattr(processor.tokenizer, "pad_token_id", None)
-            if pad_id is None:
-                pad_id = getattr(getattr(model, "config", None), "pad_token_id", None)
-            pad_id = vocab.get("<pad>") if pad_id is None else pad_id
-            if pad_id is None:
-                raise ValueError(f"Could not determine CTC blank/pad token id for {self.model_id}")
-            self._torch = torch_mod
-            self._processor = processor
-            self._id_to_token = {idx: tok for tok, idx in vocab.items()}
-            self._blank_id = int(pad_id)
-            # Publish _model last as the lock-free readiness sentinel.
-            self._model = model
+        self._loader = Wav2Vec2ModelLoader(
+            model_id,
+            is_available=is_acoustic_available,
+            unavailable_error=AcousticUnavailableError,
+            install_hint=ACOUSTIC_INSTALL_HINT,
+        )
 
     def recognize(self, audio_path: Path) -> list[IpaToken]:
         """Decode spoken IPA phones from `audio_path` aligned to exact CNN and RMS bounds."""
-        self._load()
+        loaded = self._loader.load()
         samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=_WAV2VEC2_SR)
         duration_s = float(samples.size / sample_rate)
-        with self._infer_lock:
-            inputs = self._processor(samples, sampling_rate=sample_rate, return_tensors="pt")
-            with self._torch.no_grad():
-                logits = self._model(inputs.input_values).logits[0]
-            predicted = self._torch.argmax(logits, dim=-1).tolist()
+        predicted = self._loader.predict_ids(samples, sample_rate)
         raw = decode_ctc_spans(
             predicted,
-            self._id_to_token,
+            loaded.id_to_token,
             duration_s,
-            blank_id=self._blank_id,
+            blank_id=loaded.blank_id,
             num_samples=int(samples.size),
             sample_rate=sample_rate,
         )

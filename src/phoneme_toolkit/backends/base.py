@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from phoneme_toolkit.schemas import AlignmentMode, TranscriptResult
+from phoneme_toolkit.schemas import AlignmentMode, TranscriptResult, TranscriptSegment
 
 if TYPE_CHECKING:
     import numpy as np
@@ -40,6 +41,15 @@ class SampleTranscriber(Protocol):
     ) -> TranscriptResult:
         """Transcribe 16 kHz mono `samples`; pass `audio_path` when `alignment='forced'`."""
         ...
+
+
+@runtime_checkable
+class ForcedAlignerLike(Protocol):
+    """Minimal interface expected from forced word aligners."""
+
+    def align(
+        self, segments: Sequence[TranscriptSegment], audio_path: Path
+    ) -> list[TranscriptSegment]: ...
 
 
 def clamp_time_span(start: float, end: float) -> tuple[float, float]:

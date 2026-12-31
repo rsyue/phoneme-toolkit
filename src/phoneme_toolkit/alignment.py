@@ -58,6 +58,8 @@ def compute_rms_envelope(
         raise ValueError(f"sample_rate must be positive, got {sample_rate}")
     if samples.ndim != 1:
         raise ValueError(f"samples must be 1D mono audio, got shape {samples.shape}")
+    if not bool(np.isfinite(samples).all()):
+        raise ValueError("samples must contain only finite floating-point values")
     if not math.isfinite(frame_ms) or frame_ms <= 0.0:
         raise ValueError(f"frame_ms must be finite and positive, got {frame_ms}")
     if not math.isfinite(hop_ms) or hop_ms <= 0.0:
@@ -71,7 +73,8 @@ def compute_rms_envelope(
         val = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
         return np.array([val], dtype=np.float32), hop_s
     count = 1 + (samples.size - frame_len) // hop_len
-    rms = np.empty(count, dtype=np.float32)
+    has_tail = (samples.size - frame_len) % hop_len != 0
+    rms = np.empty(count + (1 if has_tail else 0), dtype=np.float32)
     block_frames = 4096
     for base in range(0, count, block_frames):
         n_frames = min(block_frames, count - base)
@@ -82,22 +85,37 @@ def compute_rms_envelope(
         starts = np.arange(n_frames) * hop_len
         means = (prefix[starts + frame_len] - prefix[starts]) / frame_len
         rms[base : base + n_frames] = np.sqrt(np.maximum(0.0, means)).astype(np.float32)
+    if has_tail:
+        tail = samples[count * hop_len :]
+        rms[count] = float(np.sqrt(np.mean(np.square(tail, dtype=np.float64))))
     return rms, hop_s
 
 
-def _floor_4(value: float) -> float:
-    return math.floor(value * 10000.0) / 10000.0
+def clamp_round_pair(
+    start: float, end: float, prev_end: float, max_end: float
+) -> tuple[float, float]:
+    """Clamp `(start, end)` monotonically to `[prev_end, max_end]` at `0.1 ms` precision.
 
-
-def _ceil_4(value: float) -> float:
-    return math.ceil(value * 10000.0) / 10000.0
+    Non-finite `start` falls back to `prev_end` and non-finite `end` falls back to `max_end`.
+    Rounds by `1e4` before `ceil`/`floor` to eliminate IEEE 754 representation drift.
+    """
+    s_raw = start if math.isfinite(start) else prev_end
+    e_raw = end if math.isfinite(end) else max_end
+    safe_start = max(prev_end, min(max_end, math.ceil(round(s_raw * 1e4, 9)) / 1e4))
+    safe_end = max(safe_start, min(max_end, math.floor(round(e_raw * 1e4, 9)) / 1e4))
+    return safe_start, safe_end
 
 
 def compute_activity_mask(
     rms: npt.NDArray[np.float32], params: AlignmentParams
 ) -> npt.NDArray[np.bool_]:
     """Return a boolean mask marking RMS frames that contain active speech energy."""
-    peak = float(np.percentile(rms, 98)) if rms.size else 0.0
+    if rms.size == 0:
+        return np.zeros(0, dtype=np.bool_)
+    peak = float(np.percentile(rms, 98))
+    if peak <= 1e-6:
+        # Sparse long clips can have <2% speech frames; fall back to the clip maximum.
+        peak = float(rms.max())
     if peak <= 1e-6:
         return np.zeros(rms.size, dtype=np.bool_)
     noise_floor = float(np.percentile(rms, 15))
@@ -127,14 +145,6 @@ def _expand_edges(
     return first, last
 
 
-def _clamp_round_pair(
-    start: float, end: float, prev_end: float, max_end: float
-) -> tuple[float, float]:
-    safe_start = max(prev_end, min(max_end, _ceil_4(start)))
-    safe_end = max(safe_start, min(max_end, _floor_4(end)))
-    return safe_start, safe_end
-
-
 def _snap_word(
     word: TranscriptWord,
     active: npt.NDArray[np.bool_],
@@ -148,13 +158,13 @@ def _snap_word(
     max_end = min(duration_s, next_limit)
     num_frames = active.size
     if word.start >= num_frames * hop_s:
-        s, e = _clamp_round_pair(word.start, word.end, prev_end, max_end)
+        s, e = clamp_round_pair(word.start, word.end, prev_end, max_end)
         return word.model_copy(update={"start": s, "end": e})
     idx_lo = max(0, min(num_frames - 1, int(word.start / hop_s)))
     idx_hi = max(idx_lo + 1, min(num_frames, int(math.ceil(word.end / hop_s))))
     hits = np.flatnonzero(active[idx_lo:idx_hi])
     if hits.size == 0:
-        s, e = _clamp_round_pair(word.start, word.end, prev_end, max_end)
+        s, e = clamp_round_pair(word.start, word.end, prev_end, max_end)
         return word.model_copy(update={"start": s, "end": e})
 
     first = idx_lo + int(hits[0])
@@ -166,7 +176,7 @@ def _snap_word(
     )
     raw_start = first * hop_s - params.pad_s
     raw_end = last * hop_s + frame_s + params.pad_s
-    s, e = _clamp_round_pair(raw_start, raw_end, prev_end, max_end)
+    s, e = clamp_round_pair(raw_start, raw_end, prev_end, max_end)
     return word.model_copy(update={"start": s, "end": e})
 
 
@@ -198,8 +208,9 @@ def refine_word_timestamps(
     prev_end = 0.0
     for idx, word in enumerate(flat_words):
         if idx + 1 < len(flat_words):
-            next_start = flat_words[idx + 1].start
-            next_limit = (word.end + next_start) / 2.0
+            clamped_end = min(duration_s, word.end)
+            clamped_next_start = min(duration_s, flat_words[idx + 1].start)
+            next_limit = (clamped_end + clamped_next_start) / 2.0
             next_limit = min(duration_s, max(prev_end, next_limit))
         else:
             next_limit = duration_s
@@ -226,7 +237,7 @@ def refine_word_timestamps(
                 )
             )
         else:
-            s, e = _clamp_round_pair(seg.start, seg.end, seg_prev_end, duration_s)
+            s, e = clamp_round_pair(seg.start, seg.end, seg_prev_end, duration_s)
             seg_prev_end = e
             result.append(seg.model_copy(update={"start": s, "end": e}))
     return result

@@ -11,6 +11,7 @@ from faster_whisper import WhisperModel
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.backends.base import (
+    ForcedAlignerLike,
     clamp_probability,
     clamp_time_span,
     validate_sample_inputs,
@@ -61,11 +62,11 @@ class WhisperTranscriber:
         config: TranscriptionConfig | None = None,
         *,
         model: Any | None = None,  # noqa: ANN401 -- untyped faster-whisper model or test double
-        forced_aligner: Wav2Vec2ForcedAligner | None = None,
+        forced_aligner: ForcedAlignerLike | None = None,
     ) -> None:
         self._config = config or TranscriptionConfig()
         self._model = model
-        self._forced_aligner = forced_aligner
+        self._forced_aligner: ForcedAlignerLike | None = forced_aligner
 
     def _get_model(self) -> Any:  # noqa: ANN401 -- untyped faster-whisper model instance
         if self._model is None:
