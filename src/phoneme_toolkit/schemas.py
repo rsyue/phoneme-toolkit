@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class WhisperModelSize(StrEnum):
@@ -58,19 +58,31 @@ class TranscriptWord(_FrozenModel):
     """Recognized word with start and end timestamps in seconds."""
 
     word: str
-    start: float = Field(ge=0.0)
-    end: float = Field(ge=0.0)
+    start: float = Field(ge=0.0, allow_inf_nan=False)
+    end: float = Field(ge=0.0, allow_inf_nan=False)
     probability: float = Field(ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check_ordered_bounds(self) -> TranscriptWord:
+        if self.end < self.start:
+            raise ValueError(f"end ({self.end}) must be >= start ({self.start})")
+        return self
 
 
 class TranscriptSegment(_FrozenModel):
     """Contiguous phrase segment containing aligned word timings."""
 
     id: int
-    start: float = Field(ge=0.0)
-    end: float = Field(ge=0.0)
+    start: float = Field(ge=0.0, allow_inf_nan=False)
+    end: float = Field(ge=0.0, allow_inf_nan=False)
     text: str
     words: list[TranscriptWord]
+
+    @model_validator(mode="after")
+    def _check_ordered_bounds(self) -> TranscriptSegment:
+        if self.end < self.start:
+            raise ValueError(f"end ({self.end}) must be >= start ({self.start})")
+        return self
 
 
 class IpaMode(StrEnum):
@@ -87,6 +99,12 @@ class IpaToken(_FrozenModel):
     ipa: str
     start: float = Field(ge=0.0, allow_inf_nan=False)
     end: float = Field(ge=0.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _check_ordered_bounds(self) -> IpaToken:
+        if self.end < self.start:
+            raise ValueError(f"end ({self.end}) must be >= start ({self.start})")
+        return self
 
 
 class TranscriptResult(_FrozenModel):

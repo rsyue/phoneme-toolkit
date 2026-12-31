@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Sequence
 from functools import lru_cache
 
 from crispy_ipa import Transcriber, is_word_token
 
 from phoneme_toolkit.schemas import IpaToken, TranscriptWord
-
-logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)

@@ -10,8 +10,15 @@ import numpy.typing as npt
 import pytest
 from pydantic import ValidationError
 
-from phoneme_toolkit.schemas import TranscriptionConfig, WhisperModelSize
-from phoneme_toolkit.transcriber import WhisperTranscriber
+from phoneme_toolkit.schemas import (
+    IpaToken,
+    TranscriptionConfig,
+    TranscriptResult,
+    TranscriptSegment,
+    TranscriptWord,
+    WhisperModelSize,
+)
+from phoneme_toolkit.transcriber import WhisperTranscriber, transcribe_audio
 
 
 class _FakeModel:
@@ -60,3 +67,58 @@ def test_config_rejects_invalid_model_and_extra_fields() -> None:
 def test_transcriber_rejects_missing_file(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         WhisperTranscriber(model=_FakeModel()).transcribe(tmp_path / "missing.wav")
+
+
+def test_transcriber_handles_none_words_empty_segments_and_clamping(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class _MultiSegModel:
+        def transcribe(
+            self,
+            audio: npt.NDArray[np.float32],
+            *,
+            word_timestamps: bool,
+            language: str | None,
+            vad_filter: bool = False,
+            vad_parameters: dict[str, int] | None = None,
+        ) -> tuple[Iterator[SimpleNamespace], SimpleNamespace]:
+            segs = [
+                SimpleNamespace(id=0, start=0.5, end=0.2, text=" first ", words=None),
+                SimpleNamespace(id=1, start=0.2, end=0.3, text="   ", words=[]),
+                SimpleNamespace(
+                    id=2,
+                    start=0.3,
+                    end=0.6,
+                    text=" second ",
+                    words=[SimpleNamespace(word=" second ", start=0.5, end=0.4, probability=-0.2)],
+                ),
+            ]
+            info = SimpleNamespace(language="en", language_probability=1.7)
+            return iter(segs), info
+
+    audio_path = tmp_path / "multi.wav"
+    _write_silence(audio_path)
+    result = WhisperTranscriber(
+        TranscriptionConfig(model_size=WhisperModelSize.TINY), model=_MultiSegModel()
+    ).transcribe(audio_path)
+    assert result.text == "first second"
+    assert result.language_probability == 1.0
+    assert result.segments[0].end == 0.5 and result.segments[0].words == []
+    assert result.segments[2].words[0].end == 0.5
+    assert result.segments[2].words[0].probability == 0.0
+
+    monkeypatch.setattr(
+        "phoneme_toolkit.transcriber.create_transcriber",
+        lambda cfg: WhisperTranscriber(cfg, model=_MultiSegModel()),
+    )
+    wrapped: TranscriptResult = transcribe_audio(audio_path, TranscriptionConfig())
+    assert wrapped.text == "first second"
+
+
+def test_schemas_reject_inverted_bounds() -> None:
+    with pytest.raises(ValidationError):
+        TranscriptWord(word="a", start=0.5, end=0.4, probability=0.9)
+    with pytest.raises(ValidationError):
+        TranscriptSegment(id=0, start=0.5, end=0.4, text="a", words=[])
+    with pytest.raises(ValidationError):
+        IpaToken(text="a", ipa="a", start=0.5, end=0.4)

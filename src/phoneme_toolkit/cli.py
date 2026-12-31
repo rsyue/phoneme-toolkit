@@ -11,11 +11,11 @@ from pathlib import Path
 
 import uvicorn
 
+from phoneme_toolkit import acoustic_ipa
 from phoneme_toolkit.acoustic_ipa import (
     ACOUSTIC_INSTALL_HINT,
     AcousticPhonemeRecognizer,
     AcousticUnavailableError,
-    is_acoustic_available,
 )
 from phoneme_toolkit.backends import BackendUnavailableError
 from phoneme_toolkit.forced_align import FORCED_ALIGN_INSTALL_HINT, ForcedAlignUnavailableError
@@ -81,11 +81,23 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+_BIND_ALL_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # noqa: S104 -- maps bind-all host for browser URL only
+
+
+def _browser_url(host: str, port: int) -> str:
+    display_host = "127.0.0.1" if host in _BIND_ALL_HOSTS else host
+    if ":" in display_host and not display_host.startswith("["):
+        display_host = f"[{display_host}]"
+    return f"http://{display_host}:{port}"
+
+
 def _run_serve(host: str, port: int, *, open_browser: bool) -> None:
-    url = f"http://{host}:{port}"
+    url = _browser_url(host, port)
     print(f"Serving phoneme-toolkit at {url}")
     if open_browser:
-        threading.Timer(0.8, webbrowser.open, args=[url]).start()
+        timer = threading.Timer(0.8, webbrowser.open, args=[url])
+        timer.daemon = True
+        timer.start()
     uvicorn.run(create_app(), host=host, port=port)
 
 
@@ -98,10 +110,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.command == "serve":
         _run_serve(args.host, args.port, open_browser=not args.no_browser)
         return
-    if args.align == AlignmentMode.FORCED and not is_acoustic_available():
+    if args.align == AlignmentMode.FORCED and not acoustic_ipa.is_acoustic_available():
         print(f"Error: {FORCED_ALIGN_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
-    if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not is_acoustic_available():
+    if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not acoustic_ipa.is_acoustic_available():
         print(f"Error: {ACOUSTIC_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
     config = TranscriptionConfig(
@@ -120,6 +132,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         ValueError,
         BackendUnavailableError,
         ForcedAlignUnavailableError,
+        OSError,
+        RuntimeError,
     ) as err:
         print(f"Error: {err}", file=sys.stderr)
         sys.exit(1)
@@ -127,7 +141,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         if args.ipa_mode == IpaMode.ACOUSTIC:
             try:
                 ipa_tokens = AcousticPhonemeRecognizer().recognize(args.audio)
-            except (AcousticUnavailableError, FileNotFoundError, ValueError) as err:
+            except (
+                AcousticUnavailableError,
+                FileNotFoundError,
+                ValueError,
+                OSError,
+                RuntimeError,
+            ) as err:
                 print(f"Error: {err}", file=sys.stderr)
                 sys.exit(1)
         else:

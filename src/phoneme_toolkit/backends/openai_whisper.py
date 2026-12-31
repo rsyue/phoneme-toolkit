@@ -43,19 +43,24 @@ def is_openai_whisper_available() -> bool:
 
 
 def _convert_dict_segment(raw: Mapping[str, Any]) -> TranscriptSegment:
-    words = [
-        TranscriptWord(
-            word=str(item.get("word", "")).strip(),
-            start=max(0.0, float(item.get("start", 0.0))),
-            end=max(0.0, float(item.get("end", 0.0))),
-            probability=max(0.0, min(1.0, float(item.get("probability", 1.0)))),
+    words: list[TranscriptWord] = []
+    for item in raw.get("words") or ():
+        w_start = max(0.0, float(item.get("start", 0.0)))
+        w_end = max(w_start, float(item.get("end", 0.0)))
+        words.append(
+            TranscriptWord(
+                word=str(item.get("word", "")).strip(),
+                start=w_start,
+                end=w_end,
+                probability=max(0.0, min(1.0, float(item.get("probability", 1.0)))),
+            )
         )
-        for item in raw.get("words") or ()
-    ]
+    seg_start = max(0.0, float(raw.get("start", 0.0)))
+    seg_end = max(seg_start, float(raw.get("end", 0.0)))
     return TranscriptSegment(
         id=int(raw.get("id", 0)),
-        start=max(0.0, float(raw.get("start", 0.0))),
-        end=max(0.0, float(raw.get("end", 0.0))),
+        start=seg_start,
+        end=seg_end,
         text=str(raw.get("text", "")).strip(),
         words=words,
     )

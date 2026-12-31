@@ -28,19 +28,24 @@ logger = logging.getLogger(__name__)
 
 
 def _convert_segment(raw: Any) -> TranscriptSegment:  # noqa: ANN401 -- untyped faster-whisper segment
-    words = [
-        TranscriptWord(
-            word=str(w.word).strip(),
-            start=max(0.0, float(w.start)),
-            end=max(0.0, float(w.end)),
-            probability=max(0.0, min(1.0, float(w.probability))),
+    words: list[TranscriptWord] = []
+    for w in raw.words or ():
+        w_start = max(0.0, float(w.start))
+        w_end = max(w_start, float(w.end))
+        words.append(
+            TranscriptWord(
+                word=str(w.word).strip(),
+                start=w_start,
+                end=w_end,
+                probability=max(0.0, min(1.0, float(w.probability))),
+            )
         )
-        for w in (raw.words or ())
-    ]
+    seg_start = max(0.0, float(raw.start))
+    seg_end = max(seg_start, float(raw.end))
     return TranscriptSegment(
         id=int(raw.id),
-        start=max(0.0, float(raw.start)),
-        end=max(0.0, float(raw.end)),
+        start=seg_start,
+        end=seg_end,
         text=str(raw.text).strip(),
         words=words,
     )
