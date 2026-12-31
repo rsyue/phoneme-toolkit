@@ -7,14 +7,15 @@ import importlib.util
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
-
-import numpy as np
-import numpy.typing as npt
+from typing import TYPE_CHECKING, Any
 
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
-from phoneme_toolkit.backends.base import BackendUnavailableError
+from phoneme_toolkit.backends.base import BackendUnavailableError, validate_sample_inputs
+
+if TYPE_CHECKING:
+    import numpy as np
+    import numpy.typing as npt
 from phoneme_toolkit.forced_align import Wav2Vec2ForcedAligner
 from phoneme_toolkit.schemas import (
     AlignmentMode,
@@ -34,8 +35,11 @@ OPENAI_WHISPER_INSTALL_HINT = (
 
 
 def is_openai_whisper_available() -> bool:
-    """Return True when the `whisper` package is importable."""
-    return importlib.util.find_spec("whisper") is not None
+    """Return True when the `whisper` module spec is discoverable (does not import it)."""
+    try:
+        return importlib.util.find_spec("whisper") is not None
+    except (ValueError, ModuleNotFoundError):
+        return False
 
 
 def _convert_dict_segment(raw: Mapping[str, Any]) -> TranscriptSegment:
@@ -78,7 +82,8 @@ class OpenAIWhisperTranscriber:
             try:
                 whisper_mod = importlib.import_module("whisper")
             except (ImportError, OSError) as err:
-                raise BackendUnavailableError(f"{OPENAI_WHISPER_INSTALL_HINT} ({err})") from err
+                logger.warning("Failed to import openai-whisper: %s", err)
+                raise BackendUnavailableError(OPENAI_WHISPER_INSTALL_HINT) from err
             device = None if self._config.device == "auto" else self._config.device
             logger.info("Loading openai-whisper model %s", self._config.model_size.value)
             self._model = whisper_mod.load_model(self._config.model_size.value, device=device)
@@ -92,7 +97,8 @@ class OpenAIWhisperTranscriber:
         language: str | None = None,
         audio_path: Path | None = None,
     ) -> TranscriptResult:
-        """Transcribe pre-decoded 16 kHz mono samples and normalize to `TranscriptResult`."""
+        """Transcribe pre-decoded 16 kHz mono samples; pass `audio_path` when `alignment='forced'`."""
+        validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
         model = self._get_model()
         if self._config.vad_filter:
             logger.warning(
@@ -105,8 +111,7 @@ class OpenAIWhisperTranscriber:
         if self._config.alignment == AlignmentMode.ENERGY:
             segments = refine_word_timestamps(segments, samples, sample_rate)
         elif self._config.alignment == AlignmentMode.FORCED:
-            if audio_path is None:
-                raise ValueError("audio_path is required when alignment='forced'.")
+            assert audio_path is not None  # noqa: S101 -- guaranteed by validate_sample_inputs
             if self._forced_aligner is None:
                 self._forced_aligner = Wav2Vec2ForcedAligner()
             segments = self._forced_aligner.align(segments, audio_path)
@@ -123,7 +128,8 @@ class OpenAIWhisperTranscriber:
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
         """Transcribe `audio_path` via PyAV decoding and normalize output to `TranscriptResult`."""
-        self._get_model()
+        if self._model is None and not is_openai_whisper_available():
+            raise BackendUnavailableError(OPENAI_WHISPER_INSTALL_HINT)
         samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
         return self.transcribe_samples(
             samples, sample_rate, language=language, audio_path=audio_path
