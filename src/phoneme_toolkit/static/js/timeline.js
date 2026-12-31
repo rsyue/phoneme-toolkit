@@ -10,19 +10,21 @@ export function chooseTickStep(pxPerSec) {
 
 export function formatTick(sec, step) {
   const safe = Math.max(0, sec);
-  const mins = Math.floor(safe / 60);
-  const rem = safe - mins * 60;
-  if (step < 0.1) return mins > 0 ? `${mins}:${rem.toFixed(3).padStart(6, "0")}` : `${(safe * 1000).toFixed(0)}ms`;
-  if (step < 1) return mins > 0 ? `${mins}:${rem.toFixed(2).padStart(5, "0")}` : `${safe.toFixed(2)}s`;
-  return mins > 0 ? `${mins}:${String(Math.floor(rem)).padStart(2, "0")}` : `${safe.toFixed(0)}s`;
+  const decimals = step < 0.1 ? 3 : step < 1 ? 2 : 0;
+  const rounded = Number(safe.toFixed(decimals));
+  const mins = Math.floor(rounded / 60);
+  const rem = rounded - mins * 60;
+  if (step < 0.1) return mins > 0 ? `${mins}:${rem.toFixed(3).padStart(6, "0")}` : `${(rounded * 1000).toFixed(0)}ms`;
+  if (step < 1) return mins > 0 ? `${mins}:${rem.toFixed(2).padStart(5, "0")}` : `${rounded.toFixed(2)}s`;
+  return mins > 0 ? `${mins}:${String(Math.floor(rem)).padStart(2, "0")}` : `${rounded.toFixed(0)}s`;
 }
 
 export function sizeCanvas(canvas, cssHeight) {
   const dpr = window.devicePixelRatio || 1;
   const width = Math.max(1, Math.floor(canvas.clientWidth || canvas.parentElement?.clientWidth || 1));
   const height = Math.max(1, Math.floor(cssHeight));
-  const targetW = Math.round(width * dpr);
-  const targetH = Math.round(height * dpr);
+  const targetW = Math.max(1, Math.round(width * dpr));
+  const targetH = Math.max(1, Math.round(height * dpr));
   if (canvas.width !== targetW || canvas.height !== targetH) {
     canvas.width = targetW;
     canvas.height = targetH;
@@ -95,7 +97,9 @@ export class TimelineState {
     if (notify) this._emit();
   }
 
+  /** Clamp and apply scrollLeft; return true if the value changed. */
   setScroll(left) {
+    if (!Number.isFinite(left)) return false;
     const clamped = Math.max(0, Math.min(this.maxScroll(), left));
     if (clamped !== this.scrollLeft) {
       this.scrollLeft = clamped;
