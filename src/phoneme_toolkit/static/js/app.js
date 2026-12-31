@@ -1,4 +1,4 @@
-import { renderIpaPanel } from "./ipa_panel.js";
+import { IpaRequestGuard, renderIpaPanel } from "./ipa_panel.js";
 import { PlaybackController, drawOverlay } from "./player.js";
 import { renderRuler } from "./ruler.js";
 import { SelectionState, attachPointerInteraction } from "./selection.js";
@@ -31,6 +31,7 @@ const loopBtn = $("loop-btn");
 
 const timeline = new TimelineState();
 const selection = new SelectionState();
+const ipaGuard = new IpaRequestGuard();
 let mediaRecorder = null;
 let recordedChunks = [];
 let timerHandle = null;
@@ -41,7 +42,6 @@ let currentWords = [];
 let currentRawWords = [];
 let currentSessionId = null;
 let currentIpa = [];
-let ipaLoadedKey = null;
 let syncingScroll = false;
 
 function setStatus(message, isError = false) {
@@ -108,7 +108,14 @@ for (const canvas of [waveformCanvas, textCanvas, ipaCanvas, rulerCanvas]) {
 async function ensureIpaLoaded() {
   const mode = $("ipa-mode-select").value || "g2p";
   const key = `${currentSessionId}:${mode}`;
-  if (ipaLoadedKey === key || (mode === "g2p" && !currentRawWords.length) || (mode === "acoustic" && !currentSessionId)) return;
+  if ((mode === "g2p" && !currentRawWords.length) || (mode === "acoustic" && !currentSessionId)) {
+    currentIpa = [];
+    $("ipa-status").textContent = "";
+    drawTimeline();
+    return;
+  }
+  const req = ipaGuard.begin(key);
+  if (!req) return;
   $("ipa-status").textContent = mode === "acoustic" ? "Decoding acoustic phones..." : "Generating IPA...";
   try {
     const body = mode === "acoustic" ? { mode, session_id: currentSessionId } : { mode, words: currentRawWords };
@@ -116,14 +123,23 @@ async function ensureIpaLoaded() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: req.signal,
     });
     const payload = await res.json().catch(() => ({}));
+    if (!ipaGuard.isCurrent(req.id)) return;
+    if ($("ipa-panel").classList.contains("is-hidden")) {
+      ipaGuard.clearInFlight(req.id);
+      return;
+    }
     if (!res.ok) throw new Error(payload.detail || `HTTP ${res.status}`);
+    if (!ipaGuard.markLoaded(req.id, key)) return;
     currentIpa = payload.tokens || [];
-    ipaLoadedKey = key;
     $("ipa-status").textContent = "";
     drawTimeline();
   } catch (err) {
+    if (!ipaGuard.isCurrent(req.id)) return;
+    ipaGuard.clearInFlight(req.id);
+    if (err?.name === "AbortError" || $("ipa-panel").classList.contains("is-hidden")) return;
     currentIpa = [];
     $("ipa-status").textContent = err.message;
     drawTimeline();
@@ -131,8 +147,11 @@ async function ensureIpaLoaded() {
 }
 
 $("ipa-mode-select").addEventListener("change", () => {
-  ipaLoadedKey = null;
+  ipaGuard.reset();
+  currentIpa = [];
+  $("ipa-status").textContent = "";
   if (!$("ipa-panel").classList.contains("is-hidden")) ensureIpaLoaded();
+  drawTimeline();
 });
 
 $("toggle-ipa-btn").addEventListener("click", async () => {
@@ -140,7 +159,13 @@ $("toggle-ipa-btn").addEventListener("click", async () => {
   const hidden = panel.classList.toggle("is-hidden");
   $("toggle-ipa-btn").classList.toggle("is-active", !hidden);
   $("toggle-ipa-btn").setAttribute("aria-pressed", String(!hidden));
-  if (!hidden) await ensureIpaLoaded();
+  if (hidden) {
+    ipaGuard.reset();
+    currentIpa = [];
+    $("ipa-status").textContent = "";
+  } else {
+    await ensureIpaLoaded();
+  }
   drawTimeline();
 });
 
@@ -205,7 +230,7 @@ function renderResult(data) {
   currentWords = currentRawWords.map((w) => ({ label: w.word, start: w.start, end: w.end }));
   currentSessionId = data.session_id;
   currentIpa = [];
-  ipaLoadedKey = null;
+  ipaGuard.reset();
   $("ipa-status").textContent = "";
   timeline.setDuration(waveform.duration, Math.max(1, workspace.clientWidth));
   if (!$("ipa-panel").classList.contains("is-hidden")) ensureIpaLoaded();
