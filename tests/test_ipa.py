@@ -1,5 +1,6 @@
 """Core tests for word-level IPA G2P alignment and the POST /api/ipa endpoint."""
 
+import json
 import shutil
 import subprocess
 import threading
@@ -92,19 +93,22 @@ def test_ipa_request_guard_ignores_stale_and_duplicate_requests() -> None:
         Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js/ipa_panel.js"
     ).as_uri()
     script = (
-        f"import assert from 'node:assert/strict'; "
-        f"import {{ IpaRequestGuard }} from '{module_url}'; "
+        "import assert from 'node:assert/strict'; "
+        f"import {{ IpaRequestGuard }} from {json.dumps(module_url)}; "
         "const g = new IpaRequestGuard(); "
-        "const r1 = g.begin('s1:g2p'); assert.equal(r1, 1); "
+        "const r1 = g.begin('s1:g2p'); assert.equal(r1.id, 1); "
         "assert.equal(g.begin('s1:g2p'), null); "
-        "g.reset(); "
-        "const r2 = g.begin('s2:g2p'); assert.ok(r2 > r1); "
-        "assert.equal(g.isCurrent(r1), false); "
-        "assert.equal(g.markLoaded(r1, 's1:g2p'), false); "
-        "assert.equal(g.markLoaded(r2, 's2:g2p'), true); "
+        "const r2 = g.begin('s2:g2p'); assert.ok(r2.id > r1.id); "
+        "assert.equal(r1.signal.aborted, true); "
+        "assert.equal(g.isCurrent(r1.id), false); "
+        "assert.equal(g.markLoaded(r1.id, 's1:g2p'), false); "
+        "g.clearInFlight(r1.id); "
+        "assert.equal(g.begin('s2:g2p'), null); "
+        "assert.equal(g.markLoaded(r2.id, 's2:g2p'), true); "
         "assert.equal(g.begin('s2:g2p'), null); "
         "g.reset(); const r3 = g.begin('s2:acoustic'); "
-        "g.clearInFlight(r3); assert.equal(g.begin('s2:acoustic'), r3 + 1);"
+        "g.clearInFlight(r3.id); assert.equal(g.begin('s2:acoustic').id, r3.id + 1); "
+        "g.reset(); assert.equal(r3.signal.aborted, false);"
     )
     res = subprocess.run(  # noqa: S603 -- fixed local node test invocation
         [node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False

@@ -108,9 +108,14 @@ for (const canvas of [waveformCanvas, textCanvas, ipaCanvas, rulerCanvas]) {
 async function ensureIpaLoaded() {
   const mode = $("ipa-mode-select").value || "g2p";
   const key = `${currentSessionId}:${mode}`;
-  if ((mode === "g2p" && !currentRawWords.length) || (mode === "acoustic" && !currentSessionId)) return;
-  const reqId = ipaGuard.begin(key);
-  if (reqId === null) return;
+  if ((mode === "g2p" && !currentRawWords.length) || (mode === "acoustic" && !currentSessionId)) {
+    currentIpa = [];
+    $("ipa-status").textContent = "";
+    drawTimeline();
+    return;
+  }
+  const req = ipaGuard.begin(key);
+  if (!req) return;
   $("ipa-status").textContent = mode === "acoustic" ? "Decoding acoustic phones..." : "Generating IPA...";
   try {
     const body = mode === "acoustic" ? { mode, session_id: currentSessionId } : { mode, words: currentRawWords };
@@ -118,17 +123,22 @@ async function ensureIpaLoaded() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: req.signal,
     });
     const payload = await res.json().catch(() => ({}));
-    if (!ipaGuard.isCurrent(reqId) || $("ipa-panel").classList.contains("is-hidden")) return;
+    if (!ipaGuard.isCurrent(req.id)) return;
+    if ($("ipa-panel").classList.contains("is-hidden")) {
+      ipaGuard.clearInFlight(req.id);
+      return;
+    }
     if (!res.ok) throw new Error(payload.detail || `HTTP ${res.status}`);
+    if (!ipaGuard.markLoaded(req.id, key)) return;
     currentIpa = payload.tokens || [];
-    ipaGuard.markLoaded(reqId, key);
     $("ipa-status").textContent = "";
     drawTimeline();
   } catch (err) {
-    if (!ipaGuard.isCurrent(reqId)) return;
-    ipaGuard.clearInFlight(reqId);
+    if (err?.name === "AbortError" || !ipaGuard.isCurrent(req.id)) return;
+    ipaGuard.clearInFlight(req.id);
     if ($("ipa-panel").classList.contains("is-hidden")) return;
     currentIpa = [];
     $("ipa-status").textContent = err.message;
@@ -138,7 +148,10 @@ async function ensureIpaLoaded() {
 
 $("ipa-mode-select").addEventListener("change", () => {
   ipaGuard.reset();
+  currentIpa = [];
+  $("ipa-status").textContent = "";
   if (!$("ipa-panel").classList.contains("is-hidden")) ensureIpaLoaded();
+  drawTimeline();
 });
 
 $("toggle-ipa-btn").addEventListener("click", async () => {
@@ -146,8 +159,12 @@ $("toggle-ipa-btn").addEventListener("click", async () => {
   const hidden = panel.classList.toggle("is-hidden");
   $("toggle-ipa-btn").classList.toggle("is-active", !hidden);
   $("toggle-ipa-btn").setAttribute("aria-pressed", String(!hidden));
-  if (hidden) ipaGuard.reset();
-  else await ensureIpaLoaded();
+  if (hidden) {
+    ipaGuard.reset();
+    $("ipa-status").textContent = "";
+  } else {
+    await ensureIpaLoaded();
+  }
   drawTimeline();
 });
 

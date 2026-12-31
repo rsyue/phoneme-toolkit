@@ -21,10 +21,12 @@ from phoneme_toolkit.server import AudioSessionStore, create_app
 class _FakeTranscriber:
     def __init__(self, config: TranscriptionConfig) -> None:
         self._config = config
-        self.last_language: str | None = "unset"
+        self.last_language: str | None = None
+        self.called = False
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
         assert audio_path.is_file()
+        self.called = True
         self.last_language = language
         word = TranscriptWord(word="hello", start=0.0, end=0.2, probability=0.95)
         seg = TranscriptSegment(id=1, start=0.0, end=0.2, text="hello", words=[word])
@@ -106,6 +108,8 @@ def test_upload_validation_sanitization_and_store_cleanup() -> None:
     assert session.filename == "evil.badext!"
     assert session.path.suffix == ".bin"
     assert session.path.parent == root and session.path.is_file()
+    nl_session = store.save(_make_wav_bytes(), "evil.wav\n", "audio/wav")
+    assert nl_session.path.suffix == ".bin"
     store.close()
     assert not root.exists() and store.get(session.session_id) is None
 
@@ -118,71 +122,107 @@ def test_upload_validation_sanitization_and_store_cleanup() -> None:
         )
         assert res.status_code == 200
         assert res.json()["filename"] == "clip.wav"
-        assert seen[-1].last_language is None
+        assert seen[-1].called and seen[-1].last_language is None
 
 
-def test_failed_upload_cleanup_media_types_and_size_cap() -> None:
-    with pytest.raises(ValueError, match="positive"):
-        create_app(max_upload_bytes=0)
-
-    store_ref: list[AudioSessionStore] = []
+def _make_captured_store(mp: pytest.MonkeyPatch) -> list[AudioSessionStore]:
+    captured: list[AudioSessionStore] = []
     orig_init = AudioSessionStore.__init__
 
-    def _capture_init(self: AudioSessionStore) -> None:
+    def _capture(self: AudioSessionStore) -> None:
         orig_init(self)
-        store_ref.append(self)
+        captured.append(self)
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(AudioSessionStore, "__init__", _capture_init)
-        with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as client:
-            bad = client.post(
-                "/api/transcribe",
-                files={"audio": ("bad.wav", b"not-audio", "text/html")},
-            )
-            assert bad.status_code == 400
-            assert list(store_ref[-1]._root.iterdir()) == []
+    mp.setattr(AudioSessionStore, "__init__", _capture)
+    return captured
 
-            ok = client.post(
-                "/api/transcribe",
-                files={"audio": ("spoof.bin", _make_wav_bytes(), "text/html")},
-            )
-            assert ok.status_code == 200
-            audio_res = client.get(f"/api/audio/{ok.json()['session_id']}")
-            assert audio_res.headers["content-type"].startswith("application/octet-stream")
-            assert audio_res.headers["x-content-type-options"] == "nosniff"
 
-            ok_wav = client.post(
-                "/api/transcribe",
-                files={"audio": ("safe.wav", _make_wav_bytes(), "image/svg+xml")},
-            )
-            assert ok_wav.status_code == 200
-            wav_res = client.get(
-                f"/api/audio/{ok_wav.json()['session_id']}", headers={"Range": "bytes=0-15"}
-            )
-            assert wav_res.status_code == 206
-            assert wav_res.headers["content-type"].startswith("audio/wav")
-            assert wav_res.headers["x-content-type-options"] == "nosniff"
+def test_media_types_and_nosniff_headers() -> None:
+    with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as client:
+        spoof = client.post(
+            "/api/transcribe",
+            files={"audio": ("spoof.bin", _make_wav_bytes(), "text/html")},
+        )
+        assert spoof.status_code == 200
+        res = client.get(f"/api/audio/{spoof.json()['session_id']}")
+        assert res.headers["content-type"].startswith("application/octet-stream")
+        assert res.headers["x-content-type-options"] == "nosniff"
 
-        with TestClient(
-            create_app(transcriber_factory=_FakeTranscriber, max_upload_bytes=128)
-        ) as client:
-            oversized = client.post(
-                "/api/transcribe",
-                files={"audio": ("big.wav", _make_wav_bytes(), "audio/wav")},
-            )
-            assert oversized.status_code == 413
-            assert list(store_ref[-1]._root.iterdir()) == []
+        allowlisted = client.post(
+            "/api/transcribe",
+            files={"audio": ("clip.bin", _make_wav_bytes(), "audio/ogg; codecs=opus")},
+        )
+        assert allowlisted.status_code == 200
+        ogg = client.get(f"/api/audio/{allowlisted.json()['session_id']}")
+        assert ogg.headers["content-type"].startswith("audio/ogg")
+
+        ok_wav = client.post(
+            "/api/transcribe",
+            files={"audio": ("safe.wav", _make_wav_bytes(), "image/svg+xml")},
+        )
+        assert ok_wav.status_code == 200
+        sid = ok_wav.json()["session_id"]
+        part = client.get(f"/api/audio/{sid}", headers={"Range": "bytes=0-15"})
+        assert part.status_code == 206
+        assert part.headers["content-type"].startswith("audio/wav")
+        assert part.headers["x-content-type-options"] == "nosniff"
+        bad_range = client.get(f"/api/audio/{sid}", headers={"Range": "bytes=999999-"})
+        assert bad_range.status_code == 416
+        assert bad_range.headers["x-content-type-options"] == "nosniff"
+
+
+def test_upload_size_cap_boundary_and_multichunk(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError, match="positive"):
+        create_app(max_upload_bytes=0)
+    with pytest.raises(ValueError, match="positive"):
+        create_app(max_upload_bytes=True)
+
+    wav = _make_wav_bytes()
+    monkeypatch.setattr("phoneme_toolkit.server._UPLOAD_CHUNK_BYTES", 1024)
+    stores = _make_captured_store(monkeypatch)
+    with TestClient(
+        create_app(transcriber_factory=_FakeTranscriber, max_upload_bytes=len(wav))
+    ) as client:
+        exact = client.post("/api/transcribe", files={"audio": ("exact.wav", wav, "audio/wav")})
+        assert exact.status_code == 200
+        assert client.get(f"/api/audio/{exact.json()['session_id']}").content == wav
+
+    with TestClient(
+        create_app(transcriber_factory=_FakeTranscriber, max_upload_bytes=len(wav) - 1)
+    ) as client:
+        over = client.post("/api/transcribe", files={"audio": ("over.wav", wav, "audio/wav")})
+        assert over.status_code == 413
+        assert list(stores[-1]._root.iterdir()) == []
+        assert stores[-1]._sessions == {}
+
+
+def test_failed_transcription_cleans_up_session_and_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stores = _make_captured_store(monkeypatch)
+    with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as client:
+        bad = client.post(
+            "/api/transcribe", files={"audio": ("bad.wav", b"not-audio", "text/html")}
+        )
+        assert bad.status_code == 400
+        assert list(stores[-1]._root.iterdir()) == [] and stores[-1]._sessions == {}
 
     def _unavailable(_config: TranscriptionConfig) -> _FakeTranscriber:
         raise BackendUnavailableError("missing backend")
 
-    with pytest.MonkeyPatch.context() as mp:
-        store_ref.clear()
-        mp.setattr(AudioSessionStore, "__init__", _capture_init)
-        with TestClient(create_app(transcriber_factory=_unavailable)) as client:
-            res = client.post(
-                "/api/transcribe",
-                files={"audio": ("ok.wav", _make_wav_bytes(), "audio/wav")},
-            )
-            assert res.status_code == 501
-            assert list(store_ref[-1]._root.iterdir()) == []
+    with TestClient(create_app(transcriber_factory=_unavailable)) as client:
+        res = client.post(
+            "/api/transcribe", files={"audio": ("ok.wav", _make_wav_bytes(), "audio/wav")}
+        )
+        assert res.status_code == 501
+        assert list(stores[-1]._root.iterdir()) == [] and stores[-1]._sessions == {}
+
+    def _boom(_config: TranscriptionConfig) -> _FakeTranscriber:
+        raise RuntimeError("boom")
+
+    with TestClient(create_app(transcriber_factory=_boom), raise_server_exceptions=False) as client:
+        res = client.post(
+            "/api/transcribe", files={"audio": ("ok.wav", _make_wav_bytes(), "audio/wav")}
+        )
+        assert res.status_code == 500
+        assert list(stores[-1]._root.iterdir()) == [] and stores[-1]._sessions == {}
