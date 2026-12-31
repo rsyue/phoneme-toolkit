@@ -17,15 +17,39 @@ jobs:
     env:
       PYTHON_VERSION: ${{ matrix.python-version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
           cache-suffix: python-${{ matrix.python-version }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
       - run: uv python install "$PYTHON_VERSION"
       - run: uv sync --locked --python "$PYTHON_VERSION"
-      - run: uv run --python "$PYTHON_VERSION" ci-all
+      - run: uv run --python "$PYTHON_VERSION" python scripts/tasks.py ci-all
+      - name: Build wheel and verify contents
+        run: |
+          rm -rf dist
+          uv build --wheel --out-dir dist
+          uv run --python "$PYTHON_VERSION" python -c '
+          import pathlib, zipfile
+          wheels = list(pathlib.Path("dist").glob("phoneme_toolkit-*.whl"))
+          assert len(wheels) == 1, wheels
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = set(zf.namelist())
+              assert "phoneme_toolkit/static/index.html" in names
+              assert "phoneme_toolkit/static/styles.css" in names
+              for js in ("app.js", "ipa_panel.js", "player.js", "ruler.js", "selection.js", "text_panel.js", "timeline.js", "waveform_panel.js"):
+                  assert f"phoneme_toolkit/static/js/{js}" in names, js
+              assert not any(n.endswith("_tasks.py") for n in names), "dev _tasks.py leaked into wheel"
+              ep = next(n for n in names if n.endswith(".dist-info/entry_points.txt"))
+              ep_text = zf.read(ep).decode("utf-8")
+              lines = [ln.strip() for ln in ep_text.splitlines() if "=" in ln]
+              assert lines == ["phoneme-toolkit = phoneme_toolkit.cli:main"], lines
+          '
+          uv run --isolated --no-project --python "$PYTHON_VERSION" --with dist/phoneme_toolkit-*.whl python -c 'import phoneme_toolkit; print(phoneme_toolkit.__version__)'
 
   ci:
     needs: [ci-matrix]

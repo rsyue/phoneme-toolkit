@@ -1,5 +1,7 @@
 """Whisper speech-to-text toolkit with word-level timestamps."""
 
+from importlib.metadata import PackageNotFoundError, version
+
 from phoneme_toolkit.audio import decode_mono_audio, extract_waveform
 from phoneme_toolkit.schemas import (
     ModelsResponse,
@@ -14,7 +16,10 @@ from phoneme_toolkit.schemas import (
 from phoneme_toolkit.server import create_app
 from phoneme_toolkit.transcriber import WhisperTranscriber, transcribe_audio
 
-__version__ = "0.1.0"
+try:
+    __version__ = version("phoneme-toolkit")
+except PackageNotFoundError:
+    __version__ = "0.0.0+unknown"
 __all__ = [
     "ModelsResponse",
     "TranscribeResponse",

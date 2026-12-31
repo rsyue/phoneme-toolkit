@@ -1,6 +1,7 @@
 """Core tests for word-level IPA G2P alignment and the POST /api/ipa endpoint."""
 
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -95,6 +96,8 @@ def test_api_ipa_runs_g2p_in_worker_thread(monkeypatch: pytest.MonkeyPatch) -> N
 def test_ipa_request_guard_ignores_stale_and_duplicate_requests() -> None:
     node = shutil.which("node")
     if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required in CI")
         pytest.skip("node is not installed")
     module_url = (
         Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js/ipa_panel.js"
