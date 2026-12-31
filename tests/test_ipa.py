@@ -1,9 +1,17 @@
 """Core tests for word-level IPA G2P alignment and the POST /api/ipa endpoint."""
 
+import shutil
+import subprocess
+import threading
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+import pytest
+from fastapi import Request, Response
 from fastapi.testclient import TestClient
 
 from phoneme_toolkit.ipa import words_to_ipa
-from phoneme_toolkit.schemas import TranscriptWord
+from phoneme_toolkit.schemas import IpaToken, TranscriptWord
 from phoneme_toolkit.server import create_app
 
 
@@ -48,3 +56,57 @@ def test_api_ipa_endpoint_returns_aligned_tokens() -> None:
         assert tokens[1]["start"] == 0.38 and tokens[1]["end"] == 0.85
         assert all(t["ipa"] for t in tokens)
         assert "ipa-canvas" in client.get("/").text
+
+
+def test_api_ipa_runs_g2p_in_worker_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop_threads: list[int] = []
+    seen_threads: list[int] = []
+
+    def _spy_words_to_ipa(words: list[TranscriptWord]) -> list[IpaToken]:
+        seen_threads.append(threading.get_ident())
+        return words_to_ipa(words)
+
+    monkeypatch.setattr("phoneme_toolkit.server.words_to_ipa", _spy_words_to_ipa)
+    app = create_app()
+
+    @app.middleware("http")
+    async def _record_loop_thread(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        loop_threads.append(threading.get_ident())
+        return await call_next(request)
+
+    payload = {"words": [{"word": "hi", "start": 0.0, "end": 0.2, "probability": 0.9}]}
+    with TestClient(app) as client:
+        res = client.post("/api/ipa", json=payload)
+        assert res.status_code == 200
+    assert len(loop_threads) == 1 and len(seen_threads) == 1
+    assert seen_threads[0] != loop_threads[0]
+
+
+def test_ipa_request_guard_ignores_stale_and_duplicate_requests() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    module_url = (
+        Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js/ipa_panel.js"
+    ).as_uri()
+    script = (
+        f"import assert from 'node:assert/strict'; "
+        f"import {{ IpaRequestGuard }} from '{module_url}'; "
+        "const g = new IpaRequestGuard(); "
+        "const r1 = g.begin('s1:g2p'); assert.equal(r1, 1); "
+        "assert.equal(g.begin('s1:g2p'), null); "
+        "g.reset(); "
+        "const r2 = g.begin('s2:g2p'); assert.ok(r2 > r1); "
+        "assert.equal(g.isCurrent(r1), false); "
+        "assert.equal(g.markLoaded(r1, 's1:g2p'), false); "
+        "assert.equal(g.markLoaded(r2, 's2:g2p'), true); "
+        "assert.equal(g.begin('s2:g2p'), null); "
+        "g.reset(); const r3 = g.begin('s2:acoustic'); "
+        "g.clearInFlight(r3); assert.equal(g.begin('s2:acoustic'), r3 + 1);"
+    )
+    res = subprocess.run(  # noqa: S603 -- fixed local node test invocation
+        [node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False
+    )
+    assert res.returncode == 0, res.stderr
