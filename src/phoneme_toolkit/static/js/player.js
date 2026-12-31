@@ -70,8 +70,13 @@ export class PlaybackController {
       this._stopLoop();
     });
     this.audio.addEventListener("seeked", () => this.onUpdate());
+    let lastStart = this.selection.start;
+    let lastEnd = this.selection.end;
     this.selection.subscribe(() => {
-      if (this._stopAt === null) return;
+      const rangeChanged = this.selection.start !== lastStart || this.selection.end !== lastEnd;
+      lastStart = this.selection.start;
+      lastEnd = this.selection.end;
+      if (!rangeChanged || this._stopAt === null) return;
       const now = this.currentTime();
       if (!this.selection.hasRange() || now < this.selection.start || now >= this.selection.end) {
         this._stopAt = null;

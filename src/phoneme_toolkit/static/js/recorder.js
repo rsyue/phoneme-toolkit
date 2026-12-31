@@ -1,10 +1,12 @@
 /** Encapsulates MediaRecorder capture lifecycle, timer updates, and track cleanup. */
 
+/** Format elapsed seconds as `MM:SS`, clamping negative or non-finite values to `00:00`. */
 export function formatClock(seconds) {
-  const s = Math.max(0, Math.floor(seconds));
+  const s = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** Manages microphone permissions, recording timer state, and safe MediaRecorder teardown. */
 export class MicrophoneRecorder {
   constructor({ buttonEl, timerEl, isBusy, onStateChange, onStatus, onComplete }) {
     this._buttonEl = buttonEl;
@@ -41,7 +43,8 @@ export class MicrophoneRecorder {
 
   _attachEvents(recorder, stream) {
     recorder.addEventListener("dataavailable", (e) => {
-      if (e.data.size > 0) this._chunks.push(e.data);
+      if (this._mediaRecorder !== recorder || !e.data?.size) return;
+      this._chunks.push(e.data);
     });
     recorder.addEventListener("error", (e) => {
       if (!this._reset(recorder, stream)) return;
@@ -60,6 +63,7 @@ export class MicrophoneRecorder {
     });
   }
 
+  /** Start recording when idle, or stop the active recording. */
   async toggle() {
     if (this._mediaRecorder) {
       if (this._mediaRecorder.state !== "inactive") this._mediaRecorder.stop();
@@ -73,6 +77,7 @@ export class MicrophoneRecorder {
     this.isRequesting = true;
     this._onStateChange();
     let stream = null;
+    let recorder = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (this._isBusy()) {
@@ -80,7 +85,7 @@ export class MicrophoneRecorder {
         return;
       }
       this._chunks = [];
-      const recorder = new MediaRecorder(stream);
+      recorder = new MediaRecorder(stream);
       this._mediaRecorder = recorder;
       this._attachEvents(recorder, stream);
       recorder.start();
@@ -94,11 +99,18 @@ export class MicrophoneRecorder {
       this._buttonEl.classList.add("recording");
       this._onStatus("Recording from microphone. Click Stop to transcribe.");
     } catch (err) {
-      stream?.getTracks().forEach((t) => t.stop());
-      this._mediaRecorder = null;
-      this._chunks = [];
-      const label = stream ? "Failed to start recorder" : "Microphone access denied";
-      this._onStatus(`${label}: ${err.message}`, true);
+      if (recorder && this._mediaRecorder === recorder) {
+        if (recorder.state !== "inactive") {
+          try { recorder.stop(); } catch { /* ignore stop failure during teardown */ }
+        }
+        this._reset(recorder, stream);
+      } else {
+        stream?.getTracks().forEach((t) => t.stop());
+        this._mediaRecorder = null;
+        this._chunks = [];
+      }
+      const label = stream ? "Failed to start recorder" : "Microphone access failed";
+      this._onStatus(`${label}: ${err?.message || String(err)}`, true);
     } finally {
       this.isRequesting = false;
       this._onStateChange();

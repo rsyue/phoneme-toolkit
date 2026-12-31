@@ -218,7 +218,7 @@ document.addEventListener("keydown", (e) => {
   const tag = e.target?.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || Boolean(e.target?.isContentEditable)) return;
   if (e.code === "Space") {
-    if (tag === "BUTTON" || tag === "A") return;
+    if (tag === "BUTTON" || tag === "A" || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
     player.togglePlayPause();
   } else if (e.code === "Escape") selection.clear();
@@ -231,9 +231,10 @@ function setPanelCollapsed(bodyId, btn, collapsed) {
   drawTimeline();
 }
 
-function setOptionalOptionState(selectEl, value, baseLabel, available, fallbackValue) {
-  const option = selectEl.querySelector(`option[value="${value}"]`);
+function setOptionAvailability(selectEl, value, available, fallbackValue) {
+  const option = Array.from(selectEl.options).find((o) => o.value === value);
   if (!option) return;
+  const baseLabel = option.dataset.baseLabel ?? (option.dataset.baseLabel = option.textContent);
   option.disabled = !available;
   option.textContent = available ? baseLabel : `${baseLabel} (not installed)`;
   if (!available && selectEl.value === value) selectEl.value = fallbackValue;
@@ -251,18 +252,23 @@ async function loadModels() {
     backendSelect.textContent = "";
     let firstAvailable = null;
     for (const backend of backends) {
-      const ok = available === null || available.has(backend);
-      if (ok && firstAvailable === null) firstAvailable = backend;
-      const opt = new Option(ok ? backend : `${backend} (not installed)`, backend, false, ok && backend === data.default_backend);
-      opt.disabled = !ok;
+      const isAvailable = available === null || available.has(backend);
+      if (isAvailable && firstAvailable === null) firstAvailable = backend;
+      const opt = new Option(
+        isAvailable ? backend : `${backend} (not installed)`,
+        backend,
+        false,
+        isAvailable && backend === data.default_backend,
+      );
+      opt.disabled = !isAvailable;
       backendSelect.append(opt);
     }
     if (available && !available.has(backendSelect.value) && firstAvailable !== null) {
       backendSelect.value = firstAvailable;
     }
     if (typeof data.acoustic_available === "boolean") {
-      setOptionalOptionState(alignSelect, "forced", "Forced (Wav2Vec2)", data.acoustic_available, "energy");
-      setOptionalOptionState($("ipa-mode-select"), "acoustic", "Acoustic Phones", data.acoustic_available, "g2p");
+      setOptionAvailability(alignSelect, "forced", data.acoustic_available, "energy");
+      setOptionAvailability($("ipa-mode-select"), "acoustic", data.acoustic_available, "g2p");
     }
   } catch (err) {
     setStatus(`Failed to load model list: ${err.message}`, true);

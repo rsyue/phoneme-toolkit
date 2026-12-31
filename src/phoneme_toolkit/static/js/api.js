@@ -1,30 +1,40 @@
 /** HTTP helpers for the local phoneme-toolkit FastAPI backend. */
 
-async function parseJsonSafe(res) {
-  return res.json().catch(() => ({}));
+function formatErrorDetail(payload, status) {
+  const detail = payload?.detail;
+  if (typeof detail === "string" && detail) return detail;
+  if (Array.isArray(detail)) {
+    const joined = detail.map((item) => item?.msg || "").filter(Boolean).join("; ");
+    if (joined) return joined;
+  }
+  return `HTTP ${status}`;
 }
 
-export async function fetchModels() {
-  const res = await fetch("/api/models");
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+async function requestJson(url, options) {
+  const res = await fetch(url, options);
+  if (!res.ok) {
+    const payload = await res.json().catch(() => null);
+    throw new Error(formatErrorDetail(payload, res.status));
+  }
   return res.json();
 }
 
-export async function transcribeAudio(formData) {
-  const res = await fetch("/api/transcribe", { method: "POST", body: formData });
-  const payload = await parseJsonSafe(res);
-  if (!res.ok) throw new Error(payload.detail || `HTTP ${res.status}`);
-  return payload;
+/** Fetch available models, backends, and optional dependency flags. */
+export function fetchModels() {
+  return requestJson("/api/models");
 }
 
-export async function fetchIpa(body, { signal } = {}) {
-  const res = await fetch("/api/ipa", {
+/** Upload audio FormData for batch transcription and waveform extraction. */
+export function transcribeAudio(formData) {
+  return requestJson("/api/transcribe", { method: "POST", body: formData });
+}
+
+/** Request timeline-aligned G2P or acoustic IPA tokens. */
+export function fetchIpa(body, { signal } = {}) {
+  return requestJson("/api/ipa", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal,
   });
-  const payload = await parseJsonSafe(res);
-  if (!res.ok) throw new Error(payload.detail || `HTTP ${res.status}`);
-  return payload;
 }
