@@ -13,6 +13,7 @@ from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.backends.base import (
     BackendUnavailableError,
+    ForcedAlignerLike,
     clamp_probability,
     clamp_time_span,
     validate_sample_inputs,
@@ -77,11 +78,11 @@ class OpenAIWhisperTranscriber:
         config: TranscriptionConfig | None = None,
         *,
         model: Any | None = None,  # noqa: ANN401 -- optional whisper model or test double
-        forced_aligner: Wav2Vec2ForcedAligner | None = None,
+        forced_aligner: ForcedAlignerLike | None = None,
     ) -> None:
         self._config = config or TranscriptionConfig()
         self._model = model
-        self._forced_aligner = forced_aligner
+        self._forced_aligner: ForcedAlignerLike | None = forced_aligner
 
     def _get_model(self) -> Any:  # noqa: ANN401 -- optional whisper model instance
         if self._model is None:
@@ -104,11 +105,13 @@ class OpenAIWhisperTranscriber:
         *,
         language: str | None = None,
         audio_path: Path | None = None,
+        vad_filter: bool | None = None,
     ) -> TranscriptResult:
         """Transcribe pre-decoded 16 kHz mono samples; pass `audio_path` when `alignment='forced'`."""
         validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
         model = self._get_model()
-        if self._config.vad_filter:
+        use_vad = self._config.vad_filter if vad_filter is None else vad_filter
+        if use_vad:
             logger.warning(
                 "vad_filter=True is ignored by the openai-whisper backend (alignment=%s).",
                 self._config.alignment.value,

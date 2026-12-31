@@ -215,12 +215,12 @@ def test_acoustic_errors_thread_safe_load_and_cli_fast_fail(
     with monkeypatch.context() as mp:
         mp.setattr(std_importlib, "import_module", _fake_import)
         rec = AcousticPhonemeRecognizer()
-        threads = [threading.Thread(target=rec._load) for _ in range(4)]
+        threads = [threading.Thread(target=rec._loader.load) for _ in range(4)]
         for th in threads:
             th.start()
         for th in threads:
             th.join()
-        assert calls == 1 and rec._blank_id == 0
+        assert calls == 1 and rec._loader.load().blank_id == 0
 
     def _broken_import(name: str) -> SimpleNamespace:
         raise OSError("missing libtorch")
@@ -228,4 +228,26 @@ def test_acoustic_errors_thread_safe_load_and_cli_fast_fail(
     with monkeypatch.context() as mp:
         mp.setattr(std_importlib, "import_module", _broken_import)
         with pytest.raises(AcousticUnavailableError, match="missing libtorch"):
-            AcousticPhonemeRecognizer()._load()
+            AcousticPhonemeRecognizer()._loader.load()
+
+    from phoneme_toolkit._wav2vec2 import _resolve_blank_id
+    from phoneme_toolkit.acoustic_ipa import _time_to_frame
+
+    assert _time_to_frame(float("inf"), 0.005, 10) == 9
+    assert _time_to_frame(1e308, 0.005, 10) == 9
+    assert _time_to_frame(float("-inf"), 0.005, 10) == 0
+    assert _time_to_frame(float("nan"), 0.005, 10) == 0
+    with pytest.raises(RuntimeError, match="CTC blank/pad"):
+        _resolve_blank_id(
+            SimpleNamespace(tokenizer=SimpleNamespace(pad_token_id=None)),
+            SimpleNamespace(config=SimpleNamespace(pad_token_id=None)),
+            {"a": 1},
+            "fake/model",
+        )
+    with pytest.raises(RuntimeError, match="boolean"):
+        _resolve_blank_id(
+            SimpleNamespace(tokenizer=SimpleNamespace(pad_token_id=True)),
+            SimpleNamespace(config=SimpleNamespace(pad_token_id=None)),
+            {"a": 1},
+            "fake/model",
+        )

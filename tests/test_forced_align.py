@@ -2,6 +2,7 @@
 
 import io
 import wave
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -49,17 +50,19 @@ class _FakeTranscriber:
 
 
 class _StubForcedAligner:
-    def align(self, segments: list[TranscriptSegment], audio_path: Path) -> list[TranscriptSegment]:
+    def align(
+        self, segments: Sequence[TranscriptSegment], audio_path: Path
+    ) -> list[TranscriptSegment]:
         assert audio_path.is_file()
         w = TranscriptWord(word="hi", start=0.12, end=0.34, probability=0.9)
         return [segments[0].model_copy(update={"start": 0.12, "end": 0.34, "words": [w]})]
 
 
-def _wav_bytes() -> bytes:
+def _wav_bytes(n_frames: int = 1600) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
         wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-        wav.writeframes(b"\x00\x00" * 1600)
+        wav.writeframes(b"\x00\x00" * n_frames)
     return buf.getvalue()
 
 
@@ -141,3 +144,74 @@ def test_forced_align_unavailable_server_and_cli_fast_fail(
         assert ok.status_code == 200
         word = ok.json()["transcript"]["segments"][0]["words"][0]
         assert (word["start"], word["end"]) == (0.12, 0.34)
+
+
+def test_forced_align_segments_long_clips_per_window(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from phoneme_toolkit._wav2vec2 import LoadedWav2Vec2
+
+    wav_path = tmp_path / "long.wav"
+    wav_path.write_bytes(_wav_bytes(n_frames=16000))
+    vocab = {"<pad>": 0, "|": 1, "H": 2, "I": 3}
+    loaded = LoadedWav2Vec2(
+        torch=object(),
+        processor=object(),
+        model=object(),
+        vocab=vocab,
+        id_to_token={v: k for k, v in vocab.items()},
+        blank_id=0,
+    )
+    window_lengths: list[int] = []
+
+    def _fake_predict(samples: np.ndarray, sample_rate: int) -> tuple[np.ndarray, LoadedWav2Vec2]:
+        window_lengths.append(samples.size)
+        probs = np.full((10, 4), -5.0, dtype=np.float64)
+        probs[:, 0] = -0.1
+        probs[2, 2] = -0.01
+        probs[5, 3] = -0.01
+        return probs, loaded
+
+    aligner = Wav2Vec2ForcedAligner()
+    monkeypatch.setattr(aligner._loader, "load", lambda: loaded)
+    monkeypatch.setattr(aligner._loader, "predict_log_probs", _fake_predict)
+    segs = [
+        TranscriptSegment(
+            id=0,
+            start=0.0,
+            end=0.4,
+            text="hi",
+            words=[TranscriptWord(word="hi", start=0.0, end=0.4, probability=0.9)],
+        ),
+        TranscriptSegment(
+            id=1,
+            start=0.5,
+            end=0.9,
+            text="hi",
+            words=[TranscriptWord(word="hi", start=0.5, end=0.9, probability=0.9)],
+        ),
+    ]
+    out = aligner.align(segs, wav_path)
+    assert len(window_lengths) == 2
+    assert 0.0 <= out[0].words[0].start <= out[0].words[0].end <= out[1].words[0].start
+
+    # Sub-receptive-field / past-duration windows fall back cleanly without calling predict_log_probs.
+    tail_segs = [
+        TranscriptSegment(
+            id=2,
+            start=1.5,
+            end=2.0,
+            text="hi",
+            words=[TranscriptWord(word="hi", start=1.5, end=2.0, probability=0.9)],
+        )
+    ]
+    window_lengths.clear()
+    clamped = aligner.align(tail_segs, wav_path)
+    assert window_lengths == [] and clamped[0].words[0].end <= 1.0
+
+    # Out-of-range token IDs in caller-supplied vocab raise ValueError cleanly.
+    bad_probs = np.full((10, 4), -5.0, dtype=np.float64)
+    with pytest.raises(ValueError, match="out of range"):
+        align_words_from_emissions(
+            segs[:1], bad_probs, {"<pad>": 0, "H": 99}, duration_s=0.4, blank_id=0
+        )
