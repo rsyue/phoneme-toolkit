@@ -226,3 +226,36 @@ def test_failed_transcription_cleans_up_session_and_entry(
         )
         assert res.status_code == 500
         assert list(stores[-1]._root.iterdir()) == [] and stores[-1]._sessions == {}
+
+
+def test_run_batch_decodes_audio_once_with_sample_transcriber(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[Path] = []
+    from phoneme_toolkit.audio import decode_mono_audio as real_decode
+
+    def _spy_decode(path: Path, target_sample_rate: int = 16000) -> object:
+        calls.append(path)
+        return real_decode(path, target_sample_rate=target_sample_rate)
+
+    class _SampleTranscriber(_FakeTranscriber):
+        def transcribe_samples(
+            self,
+            samples: object,
+            sample_rate: int,
+            *,
+            language: str | None = None,
+            audio_path: Path | None = None,
+        ) -> TranscriptResult:
+            assert sample_rate == 16000 and audio_path is not None
+            return self.transcribe(audio_path, language=language)
+
+    monkeypatch.setattr("phoneme_toolkit.server.decode_mono_audio", _spy_decode)
+    with TestClient(create_app(transcriber_factory=_SampleTranscriber)) as client:
+        res = client.post(
+            "/api/transcribe",
+            files={"audio": ("once.wav", _make_wav_bytes(), "audio/wav")},
+            data={"model_size": "tiny"},
+        )
+        assert res.status_code == 200
+    assert len(calls) == 1

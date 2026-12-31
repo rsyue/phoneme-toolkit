@@ -302,7 +302,13 @@ def _run_batch(
 ) -> TranscribeResponse:
     samples, sample_rate = decode_mono_audio(session.path, target_sample_rate=16000)
     waveform = extract_waveform_from_samples(samples, sample_rate)
-    transcript = transcriber.transcribe(session.path, language=language)
+    transcribe_samples = getattr(transcriber, "transcribe_samples", None)
+    if callable(transcribe_samples):
+        transcript: TranscriptResult = transcribe_samples(
+            samples, sample_rate, language=language, audio_path=session.path
+        )
+    else:
+        transcript = transcriber.transcribe(session.path, language=language)
     if alignment == AlignmentMode.ENERGY:
         refined = refine_word_timestamps(transcript.segments, samples, sample_rate)
         transcript = transcript.model_copy(update={"segments": refined})
