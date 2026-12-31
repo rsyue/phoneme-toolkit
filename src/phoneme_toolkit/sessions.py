@@ -114,7 +114,7 @@ class AudioSessionStore:
         self._lock = threading.Lock()
 
     def reserve_path(self, session_id: str, suffix: str) -> Path:
-        """Return the destination path inside the store root for `session_id`."""
+        """Return the destination path inside the store root for an already-sanitized `(session_id, suffix)`."""
         return self._root / f"{session_id}{suffix}"
 
     def register(

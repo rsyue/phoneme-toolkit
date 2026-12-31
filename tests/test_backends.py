@@ -98,7 +98,7 @@ def test_missing_openai_whisper_extra_errors_cleanly(
         saved = True
         raise AssertionError("upload should not be saved for unavailable backend")
 
-    monkeypatch.setattr("phoneme_toolkit.server._stream_upload_to_store", _fail_save)
+    monkeypatch.setattr("phoneme_toolkit.server.stream_upload_to_store", _fail_save)
     with TestClient(create_app()) as client:
         models_body = client.get("/api/models").json()
         assert "openai-whisper" in models_body["backends"]

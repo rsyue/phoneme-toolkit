@@ -38,7 +38,7 @@ def parse_byte_range(header: str, file_size: int) -> tuple[int, int] | None:
 
 
 class FileRangeResponse(Response):
-    """Streams a single validated byte range with cancel-safe file-handle cleanup."""
+    """Validates and streams a single HTTP byte range (404 missing, 416 invalid) with cancel-safe cleanup."""
 
     def __init__(self, path: Path, range_header: str, media_type: str) -> None:
         self._path = path

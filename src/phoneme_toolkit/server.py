@@ -58,9 +58,9 @@ from phoneme_toolkit.sessions import (
     DEFAULT_MAX_UPLOAD_BYTES,
     AudioSession,
     AudioSessionStore,
+    stream_upload_to_store,
     validate_positive_int,
 )
-from phoneme_toolkit.sessions import stream_upload_to_store as _stream_upload_to_store
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -319,7 +319,7 @@ async def _execute_upload(
     session: AudioSession | None = None
     succeeded = False
     try:
-        session = await _stream_upload_to_store(audio, store, max_upload_bytes)
+        session = await stream_upload_to_store(audio, store, max_upload_bytes)
         # Keep cached transcribers alignment- and VAD-neutral so weights are reused across modes.
         config = TranscriptionConfig(
             model_size=model_size, backend=backend, alignment=AlignmentMode.NONE
