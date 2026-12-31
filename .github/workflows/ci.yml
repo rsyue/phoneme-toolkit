@@ -10,6 +10,7 @@ permissions:
 jobs:
   ci-matrix:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -17,13 +18,15 @@ jobs:
     env:
       PYTHON_VERSION: ${{ matrix.python-version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
           cache-suffix: python-${{ matrix.python-version }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
       - run: uv python install "$PYTHON_VERSION"
@@ -34,28 +37,31 @@ jobs:
           rm -rf dist
           uv build --wheel --out-dir dist
           uv run --python "$PYTHON_VERSION" python -c '
-          import pathlib, zipfile
+          import configparser, pathlib, zipfile
           wheels = list(pathlib.Path("dist").glob("phoneme_toolkit-*.whl"))
           assert len(wheels) == 1, wheels
           with zipfile.ZipFile(wheels[0]) as zf:
               names = set(zf.namelist())
               assert "phoneme_toolkit/static/index.html" in names
               assert "phoneme_toolkit/static/styles.css" in names
-              for js in ("app.js", "ipa_panel.js", "player.js", "ruler.js", "selection.js", "text_panel.js", "timeline.js", "waveform_panel.js"):
-                  assert f"phoneme_toolkit/static/js/{js}" in names, js
-              assert not any(n.endswith("_tasks.py") for n in names), "dev _tasks.py leaked into wheel"
-              ep = next(n for n in names if n.endswith(".dist-info/entry_points.txt"))
-              ep_text = zf.read(ep).decode("utf-8")
-              lines = [ln.strip() for ln in ep_text.splitlines() if "=" in ln]
-              assert lines == ["phoneme-toolkit = phoneme_toolkit.cli:main"], lines
+              for js in sorted(pathlib.Path("src/phoneme_toolkit/static/js").glob("*.js")):
+                  assert f"phoneme_toolkit/static/js/{js.name}" in names, js.name
+              assert not any(n.startswith("scripts/") or n.endswith("tasks.py") for n in names), "dev tasks leaked into wheel"
+              ep = next((n for n in names if n.endswith(".dist-info/entry_points.txt")), None)
+              assert ep is not None, "entry_points.txt missing from wheel"
+              cfg = configparser.ConfigParser()
+              cfg.read_string(zf.read(ep).decode("utf-8"))
+              assert dict(cfg["console_scripts"]) == {"phoneme-toolkit": "phoneme_toolkit.cli:main"}
           '
-          uv run --isolated --no-project --python "$PYTHON_VERSION" --with dist/phoneme_toolkit-*.whl python -c 'import phoneme_toolkit; print(phoneme_toolkit.__version__)'
+          uv run --isolated --no-project --python "$PYTHON_VERSION" --with dist/phoneme_toolkit-*.whl python -I -c 'import pathlib, phoneme_toolkit; assert phoneme_toolkit.__version__ != "0.0.0+unknown"; assert "site-packages" in pathlib.Path(phoneme_toolkit.__file__).parts; print(phoneme_toolkit.__version__)'
+          rm -rf dist
 
   ci:
     needs: [ci-matrix]
     if: always()
     permissions: {}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Verify Python matrix succeeded
         env:

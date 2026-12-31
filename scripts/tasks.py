@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +13,7 @@ JS_DIR = ROOT / "src" / "phoneme_toolkit" / "static" / "js"
 
 
 def _run(*cmd: str) -> None:
-    result = subprocess.run(cmd, check=False)  # noqa: S603 -- fixed developer task command list, no shell
+    result = subprocess.run(cmd, cwd=ROOT, check=False)  # noqa: S603 -- fixed developer task command list, no shell
     if result.returncode != 0:
         sys.exit(result.returncode)
 
@@ -35,7 +36,7 @@ def js_check() -> None:
     if node is None:
         print("Error: node is required for js-check.", file=sys.stderr)
         sys.exit(1)
-    files = sorted(str(path) for path in JS_DIR.glob("*.js"))
+    files = sorted(str(path) for path in JS_DIR.rglob("*.js"))
     if not files:
         print(f"Error: no JS files found in {JS_DIR}.", file=sys.stderr)
         sys.exit(1)
@@ -55,7 +56,7 @@ def ci_all() -> None:
     _run("pytest")
 
 
-_TASKS = {
+_TASKS: dict[str, Callable[[], None]] = {
     "format": format_code,
     "lint": lint,
     "typecheck": typecheck,

@@ -92,7 +92,7 @@ def test_timeline_and_player_js_helpers() -> None:
     """Verify formatTick rounding, setScroll return semantics, and ended loop handling."""
     node = shutil.which("node")
     if node is None:
-        if os.environ.get("CI"):
+        if os.environ.get("CI", "").lower() in {"1", "true", "yes"}:
             pytest.fail("node is required in CI")
         pytest.skip("node is not installed")
     js_dir = Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js"
@@ -157,4 +157,4 @@ def test_package_version_matches_pyproject() -> None:
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     assert phoneme_toolkit.__version__ == data["project"]["version"]
-    assert list(data["project"]["scripts"]) == ["phoneme-toolkit"]
+    assert data["project"]["scripts"] == {"phoneme-toolkit": "phoneme_toolkit.cli:main"}
