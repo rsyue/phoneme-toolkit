@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 import pytest
@@ -77,8 +78,14 @@ def test_cli_serve_defaults_flags_and_bind_all_browser_url(
     timers: list[_FakeTimer] = []
 
     class _FakeTimer(threading.Timer):
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        def __init__(
+            self,
+            interval: float,
+            function: Callable[..., object],
+            args: Iterable[object] | None = None,
+            kwargs: Mapping[str, object] | None = None,
+        ) -> None:
+            super().__init__(interval, function, args=args, kwargs=kwargs)
             self.cancelled = False
 
         def start(self) -> None:

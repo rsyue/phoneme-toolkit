@@ -6,6 +6,7 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import numpy as np
 import numpy.typing as npt
@@ -21,7 +22,18 @@ from phoneme_toolkit.schemas import (
     TranscriptWord,
     WhisperModelSize,
 )
-from phoneme_toolkit.server import AudioSessionStore, create_app
+from phoneme_toolkit.server import create_app
+from phoneme_toolkit.sessions import AudioSession, AudioSessionStore, sanitize_filename
+
+
+def _store_bytes(
+    store: AudioSessionStore, data: bytes, filename: str, content_type: str = "audio/wav"
+) -> AudioSession:
+    raw_name, suffix = sanitize_filename(filename)
+    session_id = uuid4().hex
+    dest = store.reserve_path(session_id, suffix)
+    dest.write_bytes(data)
+    return store.register(session_id, dest, raw_name, suffix, content_type, len(data))
 
 
 class _FakeTranscriber:
@@ -110,13 +122,13 @@ def test_upload_validation_sanitization_and_store_cleanup() -> None:
 
     store = AudioSessionStore()
     root = store._root
-    session = store.save(_make_wav_bytes(), "../../evil.badext!", "audio/wav")
+    session = _store_bytes(store, _make_wav_bytes(), "../../evil.badext!")
     assert session.filename == "evil.badext!"
     assert session.path.suffix == ".bin"
     assert session.path.parent == root and session.path.is_file()
-    nl_session = store.save(_make_wav_bytes(), "evil.wav\n", "audio/wav")
+    nl_session = _store_bytes(store, _make_wav_bytes(), "evil.wav\n")
     assert nl_session.filename == "evil.wav" and nl_session.path.suffix == ".wav"
-    win_session = store.save(_make_wav_bytes(), r"C:\dir\clip.wav", "audio/wav")
+    win_session = _store_bytes(store, _make_wav_bytes(), r"C:\dir\clip.wav")
     assert win_session.filename == "clip.wav" and win_session.path.suffix == ".wav"
     store.close()
     assert not root.exists() and store.get(session.session_id) is None
@@ -192,7 +204,7 @@ def test_upload_size_cap_boundary_and_multichunk(monkeypatch: pytest.MonkeyPatch
         create_app(max_upload_bytes=True)
 
     wav = _make_wav_bytes()
-    monkeypatch.setattr("phoneme_toolkit.server._UPLOAD_CHUNK_BYTES", 1024)
+    monkeypatch.setattr("phoneme_toolkit.sessions._UPLOAD_CHUNK_BYTES", 1024)
     stores = _make_captured_store(monkeypatch)
     with TestClient(
         create_app(transcriber_factory=_FakeTranscriber, max_upload_bytes=len(wav))
@@ -347,20 +359,18 @@ def test_security_headers_origin_host_and_body_limits(monkeypatch: pytest.Monkey
 
 
 def test_lru_eviction_delete_sanitized_errors_and_concurrency() -> None:
-    from phoneme_toolkit.server import _sanitize_filename
-
     wav = _make_wav_bytes()
-    assert _sanitize_filename("..")[0] == "recording.bin"
-    assert len(_sanitize_filename("x." + "a" * 200)[0]) <= 128
+    assert sanitize_filename("..")[0] == "recording.bin"
+    assert len(sanitize_filename("x." + "a" * 200)[0]) <= 128
     with pytest.raises(ValueError, match="positive"):
         AudioSessionStore(max_sessions=0)
     with pytest.raises(ValueError, match="positive"):
         create_app(max_cached_models=True)
     store = AudioSessionStore(max_sessions=10, max_total_bytes=len(wav) * 2)
-    s1 = store.save(wav, "a.wav", "audio/wav")
-    s2 = store.save(wav, "b.wav", "audio/wav")
+    s1 = _store_bytes(store, wav, "a.wav")
+    s2 = _store_bytes(store, wav, "b.wav")
     assert store.get(s1.session_id) is not None
-    s3 = store.save(wav, "c.wav", "audio/wav")
+    s3 = _store_bytes(store, wav, "c.wav")
     assert store.get(s2.session_id) is None and not s2.path.exists()
     assert store.get(s1.session_id) is not None and store.get(s3.session_id) is not None
     store.close()

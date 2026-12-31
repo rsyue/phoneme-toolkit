@@ -11,8 +11,10 @@ import pytest
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
+from phoneme_toolkit.range_response import parse_byte_range, range_response
 from phoneme_toolkit.schemas import TranscriptionConfig, TranscriptResult
-from phoneme_toolkit.server import AudioSession, _parse_byte_range, _range_response, create_app
+from phoneme_toolkit.server import create_app
+from phoneme_toolkit.sessions import AudioSession
 
 
 class _StubTranscriber:
@@ -90,7 +92,7 @@ def test_audio_endpoint_supports_http_byte_ranges() -> None:
 def test_parse_byte_range_edge_cases(
     header: str, file_size: int, expected: tuple[int, int] | None
 ) -> None:
-    assert _parse_byte_range(header, file_size) == expected
+    assert parse_byte_range(header, file_size) == expected
 
 
 def test_range_response_suffix_and_empty_file(tmp_path: Path) -> None:
@@ -116,7 +118,7 @@ def test_range_response_suffix_and_empty_file(tmp_path: Path) -> None:
     session = AudioSession(
         session_id="empty", path=empty, media_type="audio/wav", filename="empty.wav"
     )
-    status, _ = asyncio.run(_collect(_range_response(session, "bytes=0-10")))
+    status, _ = asyncio.run(_collect(range_response(session, "bytes=0-10")))
     assert status == 416
 
     data = _wav_bytes()
@@ -139,7 +141,7 @@ def test_range_response_suffix_and_empty_file(tmp_path: Path) -> None:
 def test_range_response_streams_across_multiple_chunks(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr("phoneme_toolkit.server._STREAM_CHUNK_BYTES", 64)
+    monkeypatch.setattr("phoneme_toolkit.range_response._STREAM_CHUNK_BYTES", 64)
     data = _wav_bytes()
     path = tmp_path / "clip.wav"
     path.write_bytes(data)
@@ -147,7 +149,7 @@ def test_range_response_streams_across_multiple_chunks(
     events: list[MutableMapping[str, Any]] = []
 
     async def _run() -> None:
-        resp = _range_response(session, "bytes=10-209")
+        resp = range_response(session, "bytes=10-209")
 
         async def _recv() -> MutableMapping[str, Any]:
             return {"type": "http.request", "body": b"", "more_body": False}
@@ -168,7 +170,7 @@ def test_range_response_streams_across_multiple_chunks(
     missing_events: list[MutableMapping[str, Any]] = []
 
     async def _run_missing() -> None:
-        resp = _range_response(session, "bytes=0-10")
+        resp = range_response(session, "bytes=0-10")
 
         async def _recv() -> MutableMapping[str, Any]:
             return {"type": "http.request", "body": b"", "more_body": False}
