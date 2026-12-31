@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import mimetypes
+import os
 import re
 import threading
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,8 +16,9 @@ from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.types import Receive, Scope, Send
 
 from phoneme_toolkit.acoustic_ipa import (
     AcousticPhonemeRecognizer,
@@ -27,7 +29,9 @@ from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio, extract_waveform_from_samples
 from phoneme_toolkit.backends import (
     BackendUnavailableError,
+    SampleTranscriber,
     available_backends,
+    backend_install_hint,
     create_transcriber,
     is_backend_available,
 )
@@ -58,7 +62,7 @@ _UPLOAD_CHUNK_BYTES = 1024 * 1024
 _STREAM_CHUNK_BYTES = 64 * 1024
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 _SAFE_SUFFIX_RE = re.compile(r"\.[a-z0-9]{1,8}")
-_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_RANGE_RE = re.compile(r"bytes=(\d{0,20})-(\d{0,20})", re.ASCII | re.IGNORECASE)
 _SUFFIX_MEDIA_TYPES: dict[str, str] = {
     ".wav": "audio/wav",
     ".mp3": "audio/mpeg",
@@ -236,7 +240,7 @@ class AudioSessionStore:
 
 
 def _parse_byte_range(header: str, file_size: int) -> tuple[int, int] | None:
-    match = _RANGE_RE.match(header.strip())
+    match = _RANGE_RE.fullmatch(header.strip())
     if not match or file_size <= 0:
         return None
     start_str, end_str = match.groups()
@@ -254,43 +258,67 @@ def _parse_byte_range(header: str, file_size: int) -> tuple[int, int] | None:
     return start, min(end, file_size - 1)
 
 
-def _iter_file_range(path: Path, start: int, length: int) -> Iterator[bytes]:
-    remaining = length
-    with path.open("rb") as handle:
-        handle.seek(start)
-        while remaining > 0:
-            chunk = handle.read(min(_STREAM_CHUNK_BYTES, remaining))
-            if not chunk:
-                break
-            remaining -= len(chunk)
-            yield chunk
+class _FileRangeResponse(Response):
+    """Streams a single validated byte range with deterministic file-handle cleanup."""
+
+    def __init__(self, path: Path, range_header: str, media_type: str) -> None:
+        self._path = path
+        self._range_header = range_header
+        super().__init__(content=b"", media_type=media_type)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            handle = await run_in_threadpool(self._path.open, "rb")
+        except FileNotFoundError:
+            missing = Response(status_code=404)
+            await missing(scope, receive, send)
+            return
+        try:
+            file_size = os.fstat(handle.fileno()).st_size
+            parsed = _parse_byte_range(self._range_header, file_size)
+            if parsed is None:
+                err_resp = Response(
+                    status_code=416,
+                    headers={
+                        "Accept-Ranges": "bytes",
+                        "Content-Range": f"bytes */{file_size}",
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                )
+                await err_resp(scope, receive, send)
+                return
+            start, end = parsed
+            length = end - start + 1
+            headers = [
+                (
+                    b"content-type",
+                    (self.media_type or "application/octet-stream").encode("latin-1"),
+                ),
+                (b"accept-ranges", b"bytes"),
+                (b"content-range", f"bytes {start}-{end}/{file_size}".encode("latin-1")),
+                (b"content-length", str(length).encode("latin-1")),
+                (b"x-content-type-options", b"nosniff"),
+            ]
+            await send({"type": "http.response.start", "status": 206, "headers": headers})
+            await run_in_threadpool(handle.seek, start)
+            remaining = length
+            while remaining > 0:
+                chunk = await run_in_threadpool(handle.read, min(_STREAM_CHUNK_BYTES, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                await send(
+                    {"type": "http.response.body", "body": chunk, "more_body": remaining > 0}
+                )
+            if remaining == 0:
+                return
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+        finally:
+            handle.close()
 
 
 def _range_response(session: AudioSession, range_header: str) -> Response:
-    file_size = session.path.stat().st_size
-    parsed = _parse_byte_range(range_header, file_size)
-    if parsed is None:
-        return Response(
-            status_code=416,
-            headers={
-                "Accept-Ranges": "bytes",
-                "Content-Range": f"bytes */{file_size}",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
-    start, end = parsed
-    length = end - start + 1
-    return StreamingResponse(
-        _iter_file_range(session.path, start, length),
-        status_code=206,
-        media_type=session.media_type,
-        headers={
-            "Accept-Ranges": "bytes",
-            "Content-Range": f"bytes {start}-{end}/{file_size}",
-            "Content-Length": str(length),
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    return _FileRangeResponse(session.path, range_header, session.media_type)
 
 
 def _serve_audio(session: AudioSession, range_header: str | None) -> Response:
@@ -313,9 +341,8 @@ def _run_batch(
 ) -> TranscribeResponse:
     samples, sample_rate = decode_mono_audio(session.path, target_sample_rate=16000)
     waveform = extract_waveform_from_samples(samples, sample_rate)
-    transcribe_samples = getattr(transcriber, "transcribe_samples", None)
-    if callable(transcribe_samples):
-        transcript: TranscriptResult = transcribe_samples(
+    if isinstance(transcriber, SampleTranscriber):
+        transcript = transcriber.transcribe_samples(
             samples, sample_rate, language=language, audio_path=session.path
         )
     else:
@@ -379,16 +406,9 @@ def _reject_oversized_content_length(request: Request, max_bytes: int) -> None:
         )
 
 
-def _check_backend_available(backend: BackendName, check_default_backend: bool) -> None:
-    if check_default_backend and not is_backend_available(backend):
-        raise HTTPException(
-            status_code=501,
-            detail=(
-                f"The '{backend.value}' backend is not installed. "
-                f"Install it with: pip install 'phoneme-toolkit[{backend.value}]' "
-                f"or uv sync --extra {backend.value}"
-            ),
-        )
+def _check_backend_available(backend: BackendName, check_backend_availability: bool) -> None:
+    if check_backend_availability and not is_backend_available(backend):
+        raise HTTPException(status_code=501, detail=backend_install_hint(backend))
 
 
 def _register_routes(
@@ -398,7 +418,7 @@ def _register_routes(
     acoustic_recognizer: AcousticRecognizerLike,
     forced_aligner: ForcedAlignerLike | None,
     max_upload_bytes: int,
-    check_default_backend: bool,
+    check_backend_availability: bool,
 ) -> None:
     @app.get("/")
     async def index() -> FileResponse:
@@ -408,7 +428,7 @@ def _register_routes(
     async def list_models() -> ModelsResponse:
         return ModelsResponse(
             models=list(WhisperModelSize),
-            available_backends=available_backends(),
+            available_backends=await run_in_threadpool(available_backends),
             acoustic_available=is_acoustic_available(),
         )
 
@@ -421,7 +441,7 @@ def _register_routes(
         backend: Annotated[BackendName, Form()] = BackendName.FASTER_WHISPER,
         alignment: Annotated[AlignmentMode, Form()] = AlignmentMode.ENERGY,
     ) -> TranscribeResponse:
-        _check_backend_available(backend, check_default_backend)
+        await run_in_threadpool(_check_backend_available, backend, check_backend_availability)
         _check_forced_available(alignment, forced_aligner)
         _reject_oversized_content_length(request, max_upload_bytes)
         normalized_lang = (language or "").strip() or None
@@ -511,6 +531,6 @@ def create_app(
         acoustic_recognizer if acoustic_recognizer is not None else AcousticPhonemeRecognizer(),
         resolved_aligner,
         max_upload_bytes,
-        check_default_backend=transcriber_factory is None,
+        check_backend_availability=transcriber_factory is None,
     )
     return app
