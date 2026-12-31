@@ -166,7 +166,11 @@ def _snap_word(
         s, e = clamp_round_pair(word.start, word.end, prev_end, max_end)
         return word.model_copy(update={"start": s, "end": e})
     idx_lo = max(0, min(num_frames - 1, int(round(word.start / hop_s, 9))))
-    idx_hi = max(idx_lo + 1, min(num_frames, int(math.ceil(round(word.end / hop_s, 9)))))
+    idx_hi = (
+        num_frames
+        if word.end >= num_frames * hop_s
+        else max(idx_lo + 1, min(num_frames, int(math.ceil(round(word.end / hop_s, 9)))))
+    )
     hits = np.flatnonzero(active[idx_lo:idx_hi])
     if hits.size == 0:
         s, e = clamp_round_pair(word.start, word.end, prev_end, max_end)

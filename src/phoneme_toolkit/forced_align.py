@@ -11,7 +11,7 @@ import numpy as np
 import numpy.typing as npt
 
 from phoneme_toolkit import acoustic_ipa
-from phoneme_toolkit._wav2vec2 import Wav2Vec2ModelLoader
+from phoneme_toolkit._wav2vec2 import Wav2Vec2ModelLoader, frame_bounds_s, matches_wav2vec2_cnn
 from phoneme_toolkit.alignment import clamp_round_pair
 from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.schemas import TranscriptSegment, TranscriptWord
@@ -216,10 +216,11 @@ def align_words_from_emissions(
 
     Folds case for single-case vocabularies (e.g. `wav2vec2-base-960h`), preserves case
     for mixed-case vocabularies, skips `blank_id`/`word_delimiter` chars, converts aligned
-    frames using Wav2Vec2 CNN frame bounds when `sample_rate == 16000` and `num_samples`
-    matches the emission frame count (proportional timing otherwise), clamps monotonically
-    to 0.1 ms, and returns `list(segments)` unchanged if duration is invalid, no tokens
-    match, or emissions are too short for alignment.
+    frames using Wav2Vec2 CNN frame bounds when `sample_rate == 16000` and `num_samples >= 400`
+    matches the emission frame count within 1 frame (320-sample stride, 400-sample window;
+    proportional timing otherwise), clamps monotonically to 0.1 ms, and returns
+    `list(segments)` unchanged if duration is invalid, no tokens match, or emissions are
+    too short for alignment.
     """
     if not math.isfinite(duration_s) or duration_s <= 0.0:
         return list(segments)
@@ -236,13 +237,13 @@ def align_words_from_emissions(
     if not _check_token_ids_and_budget(num_frames, probs.shape[1], token_ids):
         return list(segments)
     spans = _viterbi_ctc_align_validated(probs, token_ids, blank_id)
-    use_cnn = acoustic_ipa._matches_wav2vec2_cnn(num_frames, num_samples, sample_rate)
+    use_cnn = matches_wav2vec2_cnn(num_frames, num_samples, sample_rate)
     limits, upcoming = [_floor_tenth_ms(duration_s)] * len(flat_words), _floor_tenth_ms(duration_s)
     for idx in range(len(flat_words) - 1, -1, -1):
         limits[idx] = upcoming
         slc = word_slices[idx]
         if slc is not None:
-            w_start, _ = acoustic_ipa._frame_bounds_s(
+            w_start, _ = frame_bounds_s(
                 spans[slc[0]][0], spans[slc[1]][1] + 1, num_frames, duration_s, use_cnn
             )
             upcoming = _floor_tenth_ms(w_start)
@@ -252,7 +253,7 @@ def align_words_from_emissions(
         if slc is None:
             s, e = clamp_round_pair(word.start, word.end, prev_end, max(prev_end, limits[idx]))
         else:
-            raw_s, raw_e = acoustic_ipa._frame_bounds_s(
+            raw_s, raw_e = frame_bounds_s(
                 spans[slc[0]][0], spans[slc[1]][1] + 1, num_frames, duration_s, use_cnn
             )
             s, e = clamp_round_pair(raw_s, raw_e, prev_end, duration_s)
@@ -262,12 +263,12 @@ def align_words_from_emissions(
 
 
 def _clamp_segment_words(
-    seg: TranscriptSegment, prev_end: float, duration_s: float
+    seg: TranscriptSegment, prev_end: float, max_end: float
 ) -> TranscriptSegment:
     out_words: list[TranscriptWord] = []
     cursor_end = prev_end
     for w in seg.words:
-        s, e = clamp_round_pair(w.start, w.end, cursor_end, duration_s)
+        s, e = clamp_round_pair(w.start, w.end, cursor_end, max_end)
         out_words.append(w.model_copy(update={"start": s, "end": e}))
         cursor_end = e
     return seg.model_copy(
@@ -308,6 +309,7 @@ class Wav2Vec2ForcedAligner:
         else:
             seg_max_end = duration_s
         win_start = min(duration_s, max(0.0, seg_lo - _SEGMENT_PAD_S))
+        # The slice may extend past seg_max_end for minimum CNN context; emitted word bounds clamp to seg_max_end.
         padded_end = min(seg_hi + _SEGMENT_PAD_S, seg_max_end)
         win_end = min(duration_s, max(padded_end, win_start + _MIN_SEGMENT_WINDOW_S))
         i0 = max(0, min(samples.size, int(win_start * sample_rate)))

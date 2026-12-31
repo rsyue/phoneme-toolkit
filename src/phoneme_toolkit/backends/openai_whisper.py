@@ -152,11 +152,13 @@ class OpenAIWhisperTranscriber:
             if self._forced_aligner is None:
                 self._forced_aligner = Wav2Vec2ForcedAligner()
             segments = self._forced_aligner.align(segments, audio_path)
-        detected_language = raw.get("language") or selected_language
+        raw_lang = str(raw.get("language") or "").strip()
+        selected_lang = (selected_language or "").strip()
+        detected_language = raw_lang or selected_lang
         return TranscriptResult(
             text=str(raw.get("text") or "").strip()
             or " ".join(seg.text for seg in segments if seg.text),
-            language=str(detected_language or "unknown"),
+            language=detected_language or "unknown",
             language_probability=1.0 if detected_language else 0.0,
             duration=duration,
             model_size=self._config.model_size,

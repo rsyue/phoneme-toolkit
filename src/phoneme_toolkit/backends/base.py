@@ -57,7 +57,11 @@ class ForcedAlignerLike(Protocol):
 def clamp_time_span(
     start: float, end: float, *, max_end: float | None = None
 ) -> tuple[float, float]:
-    """Return finite, non-negative, ordered `(start, end)` bounds in seconds."""
+    """Return finite, non-negative, ordered `(start, end)` bounds in seconds.
+
+    When `max_end` is finite, clamps both bounds to `[0.0, max(0.0, max_end)]`;
+    ignores `None` or non-finite `max_end`.
+    """
     limit = float(max_end) if max_end is not None and math.isfinite(max_end) else None
     s_raw = float(start)
     e_raw = float(end)

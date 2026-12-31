@@ -253,3 +253,35 @@ def test_openai_whisper_none_fields_duration_clamp_and_sample_validation(tmp_pat
         OpenAIWhisperTranscriber(cfg).transcribe_samples(
             np.array([0.0, float("nan")], dtype=np.float32), 16000
         )
+
+    from phoneme_toolkit.audio import _finalize_samples
+    from phoneme_toolkit.backends.base import clamp_time_span
+
+    assert clamp_time_span(0.2, 0.8, max_end=0.0) == (0.0, 0.0)
+    assert clamp_time_span(0.2, 0.8, max_end=-1.0) == (0.0, 0.0)
+    assert clamp_time_span(0.2, 0.8, max_end=float("nan")) == (0.2, 0.8)
+    assert clamp_time_span(0.2, 0.8, max_end=float("inf")) == (0.2, 0.8)
+    with pytest.raises(ValueError, match="non-finite"):
+        _finalize_samples([np.array([0.0, float("nan")], dtype=np.float32)], 0, wav_path)
+
+    class _ZeroProbWsLangModel:
+        def transcribe(
+            self, audio: npt.NDArray[np.float32], *, word_timestamps: bool, language: str | None
+        ) -> dict[str, Any]:
+            return {
+                "text": "hi",
+                "language": "   ",
+                "segments": [
+                    {
+                        "id": 0,
+                        "start": 0.0,
+                        "end": 0.2,
+                        "text": "hi",
+                        "words": [{"word": "hi", "start": 0.0, "end": 0.2, "probability": 0.0}],
+                    }
+                ],
+            }
+
+    ws = OpenAIWhisperTranscriber(cfg, model=_ZeroProbWsLangModel()).transcribe(wav_path)
+    assert ws.language == "unknown" and ws.language_probability == 0.0
+    assert ws.segments[0].words[0].probability == 0.0

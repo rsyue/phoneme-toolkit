@@ -497,5 +497,6 @@ def test_forced_align_cnn_frame_timing_and_cross_segment_cap(
         ),
     ]
     out = aligner.align(segs, wav_path)
+    assert seen_windows[0] <= 8000
     assert out[0].end <= 0.5
     assert out[1].start >= out[0].end and out[1].end > out[1].start

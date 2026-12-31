@@ -184,9 +184,25 @@ def test_empty_segment_cap_low_level_noise_and_hop_rounding() -> None:
     out = refine_word_timestamps(segs, samples, 16000)
     assert out[0].end <= out[1].start
 
-    # Flat 1e-5 noise stays inactive instead of marking 100% of frames as speech.
+    # Flat 1e-5 noise stays inactive, while quiet real speech (1e-3 over 1e-5 floor) stays active.
     flat = np.full(400, 1e-5, dtype=np.float32)
     assert not bool(compute_activity_mask(flat, AlignmentParams()).any())
+    quiet_speech = np.full(400, 1e-5, dtype=np.float32)
+    quiet_speech[100:200] = 1e-3
+    quiet_mask = compute_activity_mask(quiet_speech, AlignmentParams())
+    assert int(quiet_mask.sum()) == 100
+
+    # Large finite word.end must not overflow int(ceil(word.end / hop_s)).
+    huge = [
+        TranscriptSegment(
+            id=0,
+            start=0.0,
+            end=1e308,
+            text="huge",
+            words=[TranscriptWord(word="huge", start=0.0, end=1e308, probability=0.9)],
+        )
+    ]
+    assert refine_word_timestamps(huge, samples, 16000)[0].words[0].end <= 2.0
 
     # Exact hop multiples (e.g. 0.145 / 0.005 = 28.999999999999996) must not truncate a frame early.
     from phoneme_toolkit.acoustic_ipa import _time_to_frame
