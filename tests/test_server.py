@@ -244,6 +244,7 @@ def test_run_batch_decodes_audio_once_with_sample_transcriber(
     class _FakeWhisperModel:
         def __init__(self) -> None:
             self.received_dtype: str | None = None
+            self.vad_calls: list[tuple[bool, dict[str, int] | None]] = []
 
         def transcribe(
             self,
@@ -256,6 +257,7 @@ def test_run_batch_decodes_audio_once_with_sample_transcriber(
         ) -> tuple[list[object], _Info]:
             assert word_timestamps and audio.ndim == 1
             self.received_dtype = str(audio.dtype)
+            self.vad_calls.append((vad_filter, vad_parameters))
             return [], _Info()
 
     server_calls: list[Path] = []
@@ -279,15 +281,21 @@ def test_run_batch_decodes_audio_once_with_sample_transcriber(
         "phoneme_toolkit.backends.faster_whisper.decode_mono_audio", _spy_backend_decode
     )
 
+    created: list[WhisperTranscriber] = []
+
     def _factory(config: TranscriptionConfig) -> WhisperTranscriber:
-        return WhisperTranscriber(config, model=fake_model)
+        tx = WhisperTranscriber(config, model=fake_model)
+        created.append(tx)
+        return tx
 
     with TestClient(create_app(transcriber_factory=_factory)) as client:
-        res = client.post(
-            "/api/transcribe",
-            files={"audio": ("once.wav", _make_wav_bytes(), "audio/wav")},
-            data={"model_size": "tiny"},
-        )
-        assert res.status_code == 200
-    assert len(server_calls) == 1 and backend_calls == []
+        for vad_flag in ("true", "false"):
+            res = client.post(
+                "/api/transcribe",
+                files={"audio": ("once.wav", _make_wav_bytes(), "audio/wav")},
+                data={"model_size": "tiny", "vad_filter": vad_flag},
+            )
+            assert res.status_code == 200
+    assert len(created) == 1 and len(server_calls) == 2 and backend_calls == []
     assert fake_model.received_dtype == "float32"
+    assert fake_model.vad_calls == [(True, {"min_silence_duration_ms": 250}), (False, None)]

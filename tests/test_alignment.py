@@ -116,7 +116,11 @@ def test_alignment_hardening_midpoint_sparse_tail_and_nonfinite() -> None:
     mask = compute_activity_mask(rms, AlignmentParams())
     assert bool(mask.any()) and not bool(mask.all())
 
-    # Trailing tail samples beyond the last full frame produce one extra frame.
+    # Exact-fit overlapping frames emit no extra tail frame; trailing tail samples emit one.
+    rms_exact, _ = compute_rms_envelope(
+        np.ones(240, dtype=np.float32), 16000, frame_ms=10.0, hop_ms=5.0
+    )
+    assert rms_exact.size == 2
     odd = np.ones(160 + 20, dtype=np.float32)
     rms_odd, _ = compute_rms_envelope(odd, 16000, frame_ms=10.0, hop_ms=5.0)
     assert rms_odd.size == 2 and float(rms_odd[-1]) == pytest.approx(1.0)

@@ -47,7 +47,7 @@ def _resolve_blank_id(processor: Any, model: Any, vocab: Mapping[str, int], mode
     if raw_id is None:
         raise RuntimeError(f"Could not determine CTC blank/pad token id for {model_id}.")
     blank_id = _to_valid_int(raw_id, "CTC blank/pad token id", model_id)
-    if vocab and (blank_id < 0 or blank_id > max(vocab.values())):
+    if blank_id < 0 or (vocab and blank_id > max(vocab.values())):
         raise RuntimeError(f"CTC blank/pad token id {blank_id} is out of range for {model_id}.")
     return blank_id
 

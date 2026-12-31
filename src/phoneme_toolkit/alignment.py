@@ -76,8 +76,8 @@ def compute_rms_envelope(
         val = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
         return np.array([val], dtype=np.float32), hop_s
     count = 1 + (samples.size - frame_len) // hop_len
+    has_tail = (count - 1) * hop_len + frame_len < samples.size
     tail_start = count * hop_len
-    has_tail = tail_start < samples.size
     rms = np.empty(count + (1 if has_tail else 0), dtype=np.float32)
     block_frames = 4096
     for base in range(0, count, block_frames):
