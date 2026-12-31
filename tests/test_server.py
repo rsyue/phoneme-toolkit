@@ -13,15 +13,17 @@ from phoneme_toolkit.schemas import (
     TranscriptWord,
     WhisperModelSize,
 )
-from phoneme_toolkit.server import create_app
+from phoneme_toolkit.server import AudioSessionStore, create_app
 
 
 class _FakeTranscriber:
     def __init__(self, config: TranscriptionConfig) -> None:
         self._config = config
+        self.last_language: str | None = "unset"
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
         assert audio_path.is_file()
+        self.last_language = language
         word = TranscriptWord(word="hello", start=0.0, end=0.2, probability=0.95)
         seg = TranscriptSegment(id=1, start=0.0, end=0.2, text="hello", words=[word])
         return TranscriptResult(
@@ -86,3 +88,32 @@ def test_transcribe_and_audio_error_cases() -> None:
         )
         assert invalid_model.status_code == 422
         assert client.get("/api/audio/nonexistent").status_code == 404
+
+
+def test_upload_validation_sanitization_and_store_cleanup() -> None:
+    seen: list[_FakeTranscriber] = []
+
+    def _factory(config: TranscriptionConfig) -> _FakeTranscriber:
+        tx = _FakeTranscriber(config)
+        seen.append(tx)
+        return tx
+
+    store = AudioSessionStore()
+    root = store._root
+    session = store.save(_make_wav_bytes(), "../../evil.badext!", "audio/wav")
+    assert session.filename == "evil.badext!"
+    assert session.path.suffix == ".bin"
+    assert session.path.parent == root and session.path.is_file()
+    store.close()
+    assert not root.exists() and store.get(session.session_id) is None
+
+    with TestClient(create_app(transcriber_factory=_factory)) as client:
+        assert client.post("/api/transcribe", data={"model_size": "tiny"}).status_code == 422
+        res = client.post(
+            "/api/transcribe",
+            files={"audio": ("../../clip.wav", _make_wav_bytes(), "audio/wav")},
+            data={"model_size": "tiny", "language": "   "},
+        )
+        assert res.status_code == 200
+        assert res.json()["filename"] == "clip.wav"
+        assert seen[-1].last_language is None
