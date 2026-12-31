@@ -393,9 +393,19 @@ def _range_response(session: AudioSession, range_header: str) -> Response:
 
 class _SafeFileResponse(FileResponse):
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        started = False
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
         try:
-            await super().__call__(scope, receive, send)
-        except (FileNotFoundError, RuntimeError):
+            await super().__call__(scope, receive, tracked_send)
+        except (FileNotFoundError, RuntimeError) as err:
+            if started or (isinstance(err, RuntimeError) and "does not exist" not in str(err)):
+                raise
             await Response(status_code=404)(scope, receive, send)
 
 
@@ -632,26 +642,20 @@ async def _execute_upload(
     max_upload_bytes: int,
     job_semaphore: threading.Semaphore,
 ) -> TranscribeResponse:
-    session = await _stream_upload_to_store(audio, store, max_upload_bytes)
-    acquired = job_semaphore.acquire(blocking=False)
-    if not acquired:
-        store.delete(session.session_id)
+    if not job_semaphore.acquire(blocking=False):
+        await audio.close()
         raise HTTPException(status_code=503, detail="Server is busy processing another request.")
+    session: AudioSession | None = None
     succeeded = False
     try:
+        session = await _stream_upload_to_store(audio, store, max_upload_bytes)
         # Keep cached transcribers alignment- and VAD-neutral so weights are reused across modes.
         config = TranscriptionConfig(
             model_size=model_size, backend=backend, alignment=AlignmentMode.NONE
         )
         transcriber = await run_in_threadpool(get_transcriber, config)
         result = await run_in_threadpool(
-            _run_batch,
-            transcriber,
-            session,
-            normalized_lang,
-            alignment,
-            forced_aligner,
-            vad_filter,
+            _run_batch, transcriber, session, normalized_lang, alignment, forced_aligner, vad_filter
         )
         succeeded = True
         return result
@@ -663,7 +667,7 @@ async def _execute_upload(
         logger.warning("Transcription rejected invalid audio: %s", err)
         raise HTTPException(status_code=400, detail="Could not decode audio file.") from err
     finally:
-        if not succeeded:
+        if session is not None and not succeeded:
             store.delete(session.session_id)
         job_semaphore.release()
 
