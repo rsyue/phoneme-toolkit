@@ -55,7 +55,7 @@ def test_decode_mono_audio_downmix_resample_and_errors(tmp_path: Path) -> None:
     samples, out_sr = decode_mono_audio(stereo, target_sample_rate=16000)
     assert out_sr == 16000 and samples.ndim == 1
     assert abs(samples.size - 1600) <= 32
-    assert float(np.max(np.abs(samples))) < 0.05
+    assert float(np.max(np.abs(samples))) < 0.05  # anti-phase channels cancel on mono downmix
 
     with pytest.raises(ValueError, match="positive"):
         decode_mono_audio(stereo, target_sample_rate=0)

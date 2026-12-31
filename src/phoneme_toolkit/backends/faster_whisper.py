@@ -10,7 +10,11 @@ from faster_whisper import WhisperModel
 
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
-from phoneme_toolkit.backends.base import validate_sample_inputs
+from phoneme_toolkit.backends.base import (
+    clamp_probability,
+    clamp_time_span,
+    validate_sample_inputs,
+)
 
 if TYPE_CHECKING:
     import numpy as np
@@ -30,18 +34,16 @@ logger = logging.getLogger(__name__)
 def _convert_segment(raw: Any) -> TranscriptSegment:  # noqa: ANN401 -- untyped faster-whisper segment
     words: list[TranscriptWord] = []
     for w in raw.words or ():
-        w_start = max(0.0, float(w.start))
-        w_end = max(w_start, float(w.end))
+        w_start, w_end = clamp_time_span(w.start, w.end)
         words.append(
             TranscriptWord(
                 word=str(w.word).strip(),
                 start=w_start,
                 end=w_end,
-                probability=max(0.0, min(1.0, float(w.probability))),
+                probability=clamp_probability(w.probability),
             )
         )
-    seg_start = max(0.0, float(raw.start))
-    seg_end = max(seg_start, float(raw.end))
+    seg_start, seg_end = clamp_time_span(raw.start, raw.end)
     return TranscriptSegment(
         id=int(raw.id),
         start=seg_start,
@@ -104,7 +106,7 @@ class WhisperTranscriber:
         return TranscriptResult(
             text=" ".join(seg.text for seg in segments if seg.text),
             language=str(info.language),
-            language_probability=max(0.0, min(1.0, float(info.language_probability))),
+            language_probability=clamp_probability(info.language_probability),
             duration=float(samples.size / sample_rate),
             model_size=self._config.model_size,
             segments=segments,

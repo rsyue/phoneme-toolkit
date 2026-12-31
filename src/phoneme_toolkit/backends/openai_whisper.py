@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING, Any
 
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
-from phoneme_toolkit.backends.base import BackendUnavailableError, validate_sample_inputs
+from phoneme_toolkit.backends.base import (
+    BackendUnavailableError,
+    clamp_probability,
+    clamp_time_span,
+    validate_sample_inputs,
+)
 
 if TYPE_CHECKING:
     import numpy as np
@@ -45,18 +50,16 @@ def is_openai_whisper_available() -> bool:
 def _convert_dict_segment(raw: Mapping[str, Any]) -> TranscriptSegment:
     words: list[TranscriptWord] = []
     for item in raw.get("words") or ():
-        w_start = max(0.0, float(item.get("start", 0.0)))
-        w_end = max(w_start, float(item.get("end", 0.0)))
+        w_start, w_end = clamp_time_span(item.get("start", 0.0), item.get("end", 0.0))
         words.append(
             TranscriptWord(
                 word=str(item.get("word", "")).strip(),
                 start=w_start,
                 end=w_end,
-                probability=max(0.0, min(1.0, float(item.get("probability", 1.0)))),
+                probability=clamp_probability(item.get("probability", 1.0)),
             )
         )
-    seg_start = max(0.0, float(raw.get("start", 0.0)))
-    seg_end = max(seg_start, float(raw.get("end", 0.0)))
+    seg_start, seg_end = clamp_time_span(raw.get("start", 0.0), raw.get("end", 0.0))
     return TranscriptSegment(
         id=int(raw.get("id", 0)),
         start=seg_start,

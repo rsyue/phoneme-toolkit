@@ -20,11 +20,8 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
-from phoneme_toolkit.acoustic_ipa import (
-    AcousticPhonemeRecognizer,
-    AcousticUnavailableError,
-    is_acoustic_available,
-)
+from phoneme_toolkit import acoustic_ipa
+from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, AcousticUnavailableError
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio, extract_waveform_from_samples
 from phoneme_toolkit.backends import (
@@ -388,7 +385,11 @@ def _resolve_ipa(
 def _check_forced_available(
     alignment: AlignmentMode, forced_aligner: ForcedAlignerLike | None
 ) -> None:
-    if alignment == AlignmentMode.FORCED and forced_aligner is None and not is_acoustic_available():
+    if (
+        alignment == AlignmentMode.FORCED
+        and forced_aligner is None
+        and not acoustic_ipa.is_acoustic_available()
+    ):
         raise HTTPException(status_code=501, detail=FORCED_ALIGN_INSTALL_HINT)
 
 
@@ -429,7 +430,7 @@ def _register_routes(
         return ModelsResponse(
             models=list(WhisperModelSize),
             available_backends=await run_in_threadpool(available_backends),
-            acoustic_available=is_acoustic_available(),
+            acoustic_available=acoustic_ipa.is_acoustic_available(),
         )
 
     @app.post("/api/transcribe", response_model=TranscribeResponse)
@@ -522,7 +523,7 @@ def create_app(
     resolved_aligner = (
         forced_aligner
         if forced_aligner is not None
-        else (Wav2Vec2ForcedAligner() if is_acoustic_available() else None)
+        else (Wav2Vec2ForcedAligner() if acoustic_ipa.is_acoustic_available() else None)
     )
     _register_routes(
         app,

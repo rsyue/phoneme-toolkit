@@ -65,19 +65,64 @@ def test_cli_serve_defaults_flags_and_bind_all_browser_url(
 
     assert cli._browser_url(bind_all, 8080) == "http://127.0.0.1:8080"
     assert cli._browser_url("::", 8080) == "http://127.0.0.1:8080"
+    assert cli._browser_url("::0", 8080) == "http://127.0.0.1:8080"
+    assert cli._browser_url("0:0:0:0:0:0:0:0", 8080) == "http://127.0.0.1:8080"
     assert cli._browser_url("[::]", 8080) == "http://127.0.0.1:8080"
     assert cli._browser_url("::1", 8080) == "http://[::1]:8080"
+    with pytest.raises(ValueError, match="Invalid host"):
+        cli._browser_url("evil.com/path?x=1", 8080)
+    with pytest.raises(SystemExit):
+        cli.main(["serve", "--port", "99999"])
 
-    timers: list[threading.Timer] = []
+    timers: list[_FakeTimer] = []
 
     class _FakeTimer(threading.Timer):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+            self.cancelled = False
+
         def start(self) -> None:
             timers.append(self)
 
+        def cancel(self) -> None:
+            self.cancelled = True
+
+    def _fail_uvicorn(*_a: object, **_k: object) -> None:
+        raise OSError("port in use")
+
     monkeypatch.setattr("phoneme_toolkit.cli.threading.Timer", _FakeTimer)
-    monkeypatch.setattr("phoneme_toolkit.cli.uvicorn.run", lambda *_a, **_k: None)
+    monkeypatch.setattr("phoneme_toolkit.cli.uvicorn.run", _fail_uvicorn)
     monkeypatch.setattr("phoneme_toolkit.cli.create_app", lambda: object())
-    cli._run_serve(bind_all, 8080, open_browser=True)
+    with pytest.raises(OSError, match="port in use"):
+        cli._run_serve(bind_all, 8080, open_browser=True)
     assert len(timers) == 1
     assert timers[0].daemon is True
+    assert timers[0].cancelled is True
     assert timers[0].args == ["http://127.0.0.1:8080"]
+
+
+def test_cli_acoustic_ipa_error_handling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sample = TranscriptResult(
+        text="ok",
+        language="en",
+        language_probability=0.95,
+        duration=0.2,
+        model_size=WhisperModelSize.TINY,
+        segments=[],
+    )
+    monkeypatch.setattr("phoneme_toolkit.cli.transcribe_audio", lambda *_a, **_k: sample)
+    monkeypatch.setattr("phoneme_toolkit.acoustic_ipa.is_acoustic_available", lambda: True)
+
+    class _FailingRecognizer:
+        def recognize(self, _audio_path: Path) -> list[object]:
+            raise RuntimeError("acoustic decode failed")
+
+    monkeypatch.setattr(
+        "phoneme_toolkit.acoustic_ipa.AcousticPhonemeRecognizer", _FailingRecognizer
+    )
+    with pytest.raises(SystemExit) as sys_exc:
+        cli.main(["transcribe", str(tmp_path / "clip.wav"), "--ipa", "--ipa-mode", "acoustic"])
+    assert sys_exc.value.code == 1
+    assert "acoustic decode failed" in capsys.readouterr().err

@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-from phoneme_toolkit.acoustic_ipa import is_acoustic_available
+from phoneme_toolkit import acoustic_ipa
 from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.schemas import TranscriptSegment, TranscriptWord
 
@@ -249,7 +249,7 @@ class Wav2Vec2ForcedAligner:
         with self._lock:
             if self._model is not None:
                 return
-            if not is_acoustic_available():
+            if not acoustic_ipa.is_acoustic_available():
                 raise ForcedAlignUnavailableError(FORCED_ALIGN_INSTALL_HINT)
             try:
                 torch_mod = importlib.import_module("torch")

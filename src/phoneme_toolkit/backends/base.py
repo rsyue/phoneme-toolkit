@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -39,6 +40,21 @@ class SampleTranscriber(Protocol):
     ) -> TranscriptResult:
         """Transcribe 16 kHz mono `samples`; pass `audio_path` when `alignment='forced'`."""
         ...
+
+
+def clamp_time_span(start: float, end: float) -> tuple[float, float]:
+    """Return finite, non-negative, ordered `(start, end)` bounds in seconds."""
+    s_raw = float(start)
+    e_raw = float(end)
+    s = max(0.0, s_raw) if math.isfinite(s_raw) else 0.0
+    e = max(s, e_raw) if math.isfinite(e_raw) else s
+    return s, e
+
+
+def clamp_probability(value: float, *, default: float = 0.0) -> float:
+    """Clamp a finite probability to `[0.0, 1.0]`, falling back to `default` if non-finite."""
+    num = float(value)
+    return max(0.0, min(1.0, num)) if math.isfinite(num) else default
 
 
 def validate_sample_inputs(

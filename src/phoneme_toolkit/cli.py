@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import re
 import sys
 import threading
 import webbrowser
@@ -12,11 +14,6 @@ from pathlib import Path
 import uvicorn
 
 from phoneme_toolkit import acoustic_ipa
-from phoneme_toolkit.acoustic_ipa import (
-    ACOUSTIC_INSTALL_HINT,
-    AcousticPhonemeRecognizer,
-    AcousticUnavailableError,
-)
 from phoneme_toolkit.backends import BackendUnavailableError
 from phoneme_toolkit.forced_align import FORCED_ALIGN_INSTALL_HINT, ForcedAlignUnavailableError
 from phoneme_toolkit.ipa import words_to_ipa
@@ -37,7 +34,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     srv = sub.add_parser("serve", help="Launch the local browser interface.")
     srv.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
-    srv.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000).")
+    srv.add_argument("--port", type=_parse_port, default=8000, help="Bind port (default: 8000).")
     srv.add_argument("--no-browser", action="store_true", help="Do not open a browser tab.")
 
     tx = sub.add_parser("transcribe", help="Transcribe an audio file to JSON.")
@@ -81,24 +78,54 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-_BIND_ALL_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # noqa: S104 -- maps bind-all host for browser URL only
+_SAFE_HOSTNAME_RE = re.compile(r"[A-Za-z0-9.-]+", re.ASCII)
+
+
+def _parse_port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(f"Invalid port: {value!r}") from err
+    if not (1 <= port <= 65535):
+        raise argparse.ArgumentTypeError(f"Port must be between 1 and 65535, got {port}")
+    return port
 
 
 def _browser_url(host: str, port: int) -> str:
-    display_host = "127.0.0.1" if host in _BIND_ALL_HOSTS else host
-    if ":" in display_host and not display_host.startswith("["):
-        display_host = f"[{display_host}]"
-    return f"http://{display_host}:{port}"
+    candidate = host.strip()
+    unbracketed = (
+        candidate[1:-1] if candidate.startswith("[") and candidate.endswith("]") else candidate
+    )
+    try:
+        addr = ipaddress.ip_address(unbracketed)
+    except ValueError:
+        if not _SAFE_HOSTNAME_RE.fullmatch(candidate):
+            raise ValueError(f"Invalid host for browser URL: {host!r}") from None
+        return f"http://{candidate}:{port}"
+    if addr.is_unspecified:
+        return f"http://127.0.0.1:{port}"
+    return f"http://[{addr}]:{port}" if addr.version == 6 else f"http://{addr}:{port}"
 
 
 def _run_serve(host: str, port: int, *, open_browser: bool) -> None:
     url = _browser_url(host, port)
     print(f"Serving phoneme-toolkit at {url}")
+    app = create_app()
+    timer: threading.Timer | None = None
     if open_browser:
         timer = threading.Timer(0.8, webbrowser.open, args=[url])
         timer.daemon = True
         timer.start()
-    uvicorn.run(create_app(), host=host, port=port)
+    try:
+        uvicorn.run(app, host=host, port=port)
+    finally:
+        if timer is not None:
+            timer.cancel()
+
+
+def _fail(err: BaseException) -> None:
+    print(f"Error: {err or type(err).__name__}", file=sys.stderr)
+    sys.exit(1)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -108,13 +135,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         raw = ["serve", *raw]
     args = _build_parser().parse_args(raw)
     if args.command == "serve":
-        _run_serve(args.host, args.port, open_browser=not args.no_browser)
+        try:
+            _run_serve(args.host, args.port, open_browser=not args.no_browser)
+        except ValueError as err:
+            _fail(err)
         return
     if args.align == AlignmentMode.FORCED and not acoustic_ipa.is_acoustic_available():
         print(f"Error: {FORCED_ALIGN_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
     if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not acoustic_ipa.is_acoustic_available():
-        print(f"Error: {ACOUSTIC_INSTALL_HINT}", file=sys.stderr)
+        print(f"Error: {acoustic_ipa.ACOUSTIC_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
     config = TranscriptionConfig(
         model_size=args.model,
@@ -127,33 +157,23 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     try:
         result = transcribe_audio(args.audio, config=config)
+        if args.ipa:
+            if args.ipa_mode == IpaMode.ACOUSTIC:
+                ipa_tokens = acoustic_ipa.AcousticPhonemeRecognizer().recognize(args.audio)
+            else:
+                all_words = [word for segment in result.segments for word in segment.words]
+                ipa_tokens = words_to_ipa(all_words)
+            result = result.model_copy(update={"ipa_tokens": ipa_tokens})
     except (
         FileNotFoundError,
         ValueError,
         BackendUnavailableError,
         ForcedAlignUnavailableError,
+        acoustic_ipa.AcousticUnavailableError,
         OSError,
         RuntimeError,
     ) as err:
-        print(f"Error: {err}", file=sys.stderr)
-        sys.exit(1)
-    if args.ipa:
-        if args.ipa_mode == IpaMode.ACOUSTIC:
-            try:
-                ipa_tokens = AcousticPhonemeRecognizer().recognize(args.audio)
-            except (
-                AcousticUnavailableError,
-                FileNotFoundError,
-                ValueError,
-                OSError,
-                RuntimeError,
-            ) as err:
-                print(f"Error: {err}", file=sys.stderr)
-                sys.exit(1)
-        else:
-            all_words = [word for segment in result.segments for word in segment.words]
-            ipa_tokens = words_to_ipa(all_words)
-        result = result.model_copy(update={"ipa_tokens": ipa_tokens})
+        _fail(err)
     print(result.model_dump_json(indent=2))
 
 

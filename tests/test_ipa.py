@@ -137,11 +137,22 @@ def test_transcript_result_ipa_tokens_and_cli_ipa_flag(
         segments=[seg],
     )
     tok = IpaToken(text="hello", ipa="həˈɫoʊ", start=0.0, end=0.4)
-    assert sample_result.model_copy(update={"ipa_tokens": [tok]}).ipa_tokens == [tok]
+    assert sample_result.ipa_tokens is None
+    with_ipa = TranscriptResult(
+        text="hello",
+        language="en",
+        language_probability=0.99,
+        duration=0.4,
+        model_size=WhisperModelSize.TINY,
+        segments=[seg],
+        ipa_tokens=[tok],
+    )
+    assert with_ipa.ipa_tokens == [tok]
 
     monkeypatch.setattr("phoneme_toolkit.cli.transcribe_audio", lambda *_a, **_k: sample_result)
     cli.main(["transcribe", str(tmp_path / "sample.wav"), "--ipa"])
     payload = json.loads(capsys.readouterr().out)
     assert len(payload["ipa_tokens"]) == 1
+    assert payload["ipa_tokens"][0]["text"] == "hello"
     assert payload["ipa_tokens"][0]["start"] == 0.0 and payload["ipa_tokens"][0]["end"] == 0.4
     assert payload["ipa_tokens"][0]["ipa"]
