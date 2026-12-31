@@ -111,3 +111,20 @@ def test_range_response_suffix_and_empty_file(tmp_path: Path) -> None:
         assert suffix.content == data[-32:]
         for bad_hdr in ("bytes=50-10", "bytes=-", "bytes=abc"):
             assert client.get(f"/api/audio/{sid}", headers={"Range": bad_hdr}).status_code == 416
+
+
+def test_range_response_streams_across_multiple_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("phoneme_toolkit.server._STREAM_CHUNK_BYTES", 64)
+    data = _wav_bytes()
+    with TestClient(create_app(transcriber_factory=_StubTranscriber)) as client:
+        sid = client.post(
+            "/api/transcribe",
+            files={"audio": ("clip.wav", data, "audio/wav")},
+            data={"model_size": "tiny"},
+        ).json()["session_id"]
+        res = client.get(f"/api/audio/{sid}", headers={"Range": "bytes=10-209"})
+        assert res.status_code == 206
+        assert res.headers["content-length"] == "200"
+        assert res.headers["content-range"] == f"bytes 10-209/{len(data)}"
+        assert res.headers["x-content-type-options"] == "nosniff"
+        assert res.content == data[10:210]
