@@ -11,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from phoneme_toolkit.schemas import (
+    AlignmentMode,
     IpaToken,
     TranscriptionConfig,
     TranscriptResult,
@@ -122,3 +123,48 @@ def test_schemas_reject_inverted_bounds() -> None:
         TranscriptSegment(id=0, start=0.5, end=0.4, text="a", words=[])
     with pytest.raises(ValidationError):
         IpaToken(text="a", ipa="a", start=0.5, end=0.4)
+
+
+def test_transcriber_forwards_vad_and_alignment_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[tuple[bool, dict[str, int] | None]] = []
+    refine_called = False
+
+    class _SpyModel:
+        def transcribe(
+            self,
+            audio: npt.NDArray[np.float32],
+            *,
+            word_timestamps: bool,
+            language: str | None,
+            vad_filter: bool = False,
+            vad_parameters: dict[str, int] | None = None,
+        ) -> tuple[Iterator[SimpleNamespace], SimpleNamespace]:
+            calls.append((vad_filter, vad_parameters))
+            word = SimpleNamespace(word="hi", start=0.01, end=0.09, probability=0.9)
+            seg = SimpleNamespace(id=0, start=0.01, end=0.09, text="hi", words=[word])
+            return iter([seg]), SimpleNamespace(language="en", language_probability=0.9)
+
+    def _fail_refine(*_args: object, **_kwargs: object) -> list[TranscriptSegment]:
+        nonlocal refine_called
+        refine_called = True
+        raise AssertionError("refine_word_timestamps should not run for AlignmentMode.NONE")
+
+    monkeypatch.setattr(
+        "phoneme_toolkit.backends.faster_whisper.refine_word_timestamps", _fail_refine
+    )
+    audio_path = tmp_path / "vad.wav"
+    _write_silence(audio_path)
+
+    for vad_on in (True, False):
+        cfg = TranscriptionConfig(
+            model_size=WhisperModelSize.TINY,
+            vad_filter=vad_on,
+            alignment=AlignmentMode.NONE,
+        )
+        res = WhisperTranscriber(cfg, model=_SpyModel()).transcribe(audio_path)
+        assert (res.segments[0].words[0].start, res.segments[0].words[0].end) == (0.01, 0.09)
+
+    assert calls == [(True, {"min_silence_duration_ms": 250}), (False, None)]
+    assert not refine_called

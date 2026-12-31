@@ -1,6 +1,7 @@
 """Tests for acoustic CTC phoneme timing, RMS waveform alignment, locking, and routes."""
 
 import io
+import json
 import threading
 import wave
 from pathlib import Path
@@ -10,6 +11,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from phoneme_toolkit import cli
 from phoneme_toolkit.acoustic_ipa import (
@@ -231,12 +233,47 @@ def test_acoustic_errors_thread_safe_load_and_cli_fast_fail(
             AcousticPhonemeRecognizer()._loader.load()
 
     from phoneme_toolkit._wav2vec2 import _resolve_blank_id
-    from phoneme_toolkit.acoustic_ipa import _time_to_frame
+    from phoneme_toolkit.acoustic_ipa import _time_to_frame, _valley_time
 
     assert _time_to_frame(float("inf"), 0.005, 10) == 9
     assert _time_to_frame(1e308, 0.005, 10) == 9
     assert _time_to_frame(float("-inf"), 0.005, 10) == 0
     assert _time_to_frame(float("nan"), 0.005, 10) == 0
+    assert _valley_time(np.full(10, 0.1, dtype=np.float32), 0.1, 0.2, 0.02, 0.02) == pytest.approx(
+        0.15
+    )
+    # Valley center (0.125 s at frame 2) clamps to right_s (0.11 s).
+    assert _valley_time(
+        np.array([0.5, 0.5, 0.0, 0.5], dtype=np.float32), 0.05, 0.11, 0.05, 0.05
+    ) == pytest.approx(0.11)
+    # pad_token_id precedence: 0 beats model.config; None falls back to vocab["<pad>"]; non-zero kept.
+    assert (
+        _resolve_blank_id(
+            SimpleNamespace(tokenizer=SimpleNamespace(pad_token_id=0)),
+            SimpleNamespace(config=SimpleNamespace(pad_token_id=2)),
+            {"<pad>": 0, "a": 1, "b": 2},
+            "fake/model",
+        )
+        == 0
+    )
+    assert (
+        _resolve_blank_id(
+            SimpleNamespace(tokenizer=SimpleNamespace(pad_token_id=None)),
+            SimpleNamespace(config=SimpleNamespace(pad_token_id=None)),
+            {"a": 1, "<pad>": 2},
+            "fake/model",
+        )
+        == 2
+    )
+    assert (
+        _resolve_blank_id(
+            SimpleNamespace(tokenizer=SimpleNamespace(pad_token_id=1)),
+            SimpleNamespace(config=SimpleNamespace(pad_token_id=0)),
+            {"<pad>": 0, "a": 1},
+            "fake/model",
+        )
+        == 1
+    )
     with pytest.raises(RuntimeError, match="CTC blank/pad"):
         _resolve_blank_id(
             SimpleNamespace(tokenizer=SimpleNamespace(pad_token_id=None)),
@@ -251,3 +288,60 @@ def test_acoustic_errors_thread_safe_load_and_cli_fast_fail(
             {"a": 1},
             "fake/model",
         )
+
+
+def test_acoustic_edge_cases_and_cli_happy_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    vocab = {0: "<pad>", 1: "h", 2: "a"}
+    # CNN frame-count mismatch falls back to proportional timing.
+    mismatch = decode_ctc_spans([0, 1, 0, 2], vocab, duration_s=0.4, num_samples=16000)
+    assert mismatch[0].start == pytest.approx(0.1) and mismatch[1].end == pytest.approx(0.4)
+    # num_samples=1360 matches 4 CNN frames at 16 kHz, isolating sample_rate=8000 fallback.
+    non16 = decode_ctc_spans(
+        [0, 1, 0, 2], vocab, duration_s=0.4, num_samples=1360, sample_rate=8000
+    )
+    assert non16[0].start == pytest.approx(0.1) and non16[1].end == pytest.approx(0.4)
+    # Span 0 (0.02..0.045) proves CNN timing; span 1 tail (0.065) clamps to shorter duration_s (0.06).
+    clamped = decode_ctc_spans(
+        [0, 1, 2], vocab, duration_s=0.06, num_samples=1040, sample_rate=16000
+    )
+    assert (clamped[0].start, clamped[0].end) == pytest.approx((0.02, 0.045))
+    assert (clamped[1].start, clamped[1].end) == pytest.approx((0.04, 0.06))
+
+    # Outer silent phone near a prior burst does not expand into the burst; reversed pair stays flush.
+    samples = _burst([(0.10, 0.30)], duration_s=1.0)
+    silent_after = align_acoustic_phones(
+        [IpaToken(text="s", ipa="s", start=0.35, end=0.40)], samples, 16000
+    )
+    assert silent_after[0].start == pytest.approx(0.35) and silent_after[0].end == pytest.approx(
+        0.40
+    )
+    rev = align_acoustic_phones(
+        [
+            IpaToken(text="a", ipa="a", start=0.20, end=0.25),
+            IpaToken(text="b", ipa="b", start=0.18, end=0.22),
+        ],
+        samples,
+        16000,
+    )
+    assert 0.0 <= rev[0].start <= rev[0].end == rev[1].start <= rev[1].end <= 1.0
+
+    with pytest.raises(ValidationError):
+        IpaToken(text="x", ipa="x", start=0.0, end=float("inf"))
+
+    # CLI --ipa --ipa-mode acoustic happy path emits ipa_tokens in JSON output.
+    wav_path = tmp_path / "cli_ac.wav"
+    wav_path.write_bytes(_wav_bytes())
+    monkeypatch.setattr("phoneme_toolkit.acoustic_ipa.is_acoustic_available", lambda: True)
+    monkeypatch.setattr(
+        "phoneme_toolkit.cli.transcribe_audio",
+        lambda path, config: _FakeTranscriber(config).transcribe(path),
+    )
+    monkeypatch.setattr(
+        "phoneme_toolkit.acoustic_ipa.AcousticPhonemeRecognizer",
+        lambda: _StubAcoustic(),
+    )
+    cli.main(["transcribe", str(wav_path), "--ipa", "--ipa-mode", "acoustic"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ipa_tokens"][0]["ipa"] == "h"
