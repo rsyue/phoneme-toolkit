@@ -253,6 +253,8 @@ def test_configure_logging_preserves_level_and_rebinds_stderr(
 def test_cli_help_defaults_and_blank_language(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from phoneme_toolkit.schemas import TranscriptionConfig
+
     with pytest.raises(SystemExit) as top_exc:
         cli.main(["--help"])
     assert top_exc.value.code == 0
@@ -264,9 +266,10 @@ def test_cli_help_defaults_and_blank_language(
     tx_help = " ".join(capsys.readouterr().out.split())
     for needle in (
         "default: base",
+        "blank auto-detects",
         "default: auto",
         "faster-whisper only (default: int8)",
-        "requires --ipa",
+        "ignored unless --ipa is passed",
     ):
         assert needle in tx_help
 
@@ -280,11 +283,20 @@ def test_cli_help_defaults_and_blank_language(
         segments=[],
     )
 
-    def _capture(_path: Path, config: object = None, **_kwargs: object) -> TranscriptResult:
-        seen.append(getattr(config, "language", "missing"))
+    def _capture(
+        _path: Path, config: TranscriptionConfig | None = None, **_kwargs: object
+    ) -> TranscriptResult:
+        assert config is not None
+        seen.append(config.language)
         return sample
 
     monkeypatch.setattr("phoneme_toolkit.cli.transcribe_and_align", _capture)
-    for raw_lang in ("", "   "):
-        cli.main(["transcribe", str(tmp_path / "clip.wav"), "--language", raw_lang])
-    assert seen == [None, None]
+    clip = str(tmp_path / "clip.wav")
+    for args in (
+        ["transcribe", clip],
+        ["transcribe", clip, "--language", ""],
+        ["transcribe", clip, "--language", "   \t\n"],
+        ["transcribe", clip, "--language", " en "],
+    ):
+        cli.main(args)
+    assert seen == [None, None, None, "en"]

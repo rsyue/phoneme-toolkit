@@ -61,9 +61,18 @@ For headless CLI JSON output:
 uv run phoneme-toolkit transcribe examples/sample.wav --model tiny
 ```
 
-Outputs JSON containing `text`, `language`, `language_probability`, `duration`, `model_size`, `segments` (each with word-level `word`, `start`, `end`, and `probability` fields), and optional `ipa_tokens` (when `--ipa` is passed).
+Outputs JSON containing `text`, `language`, `language_probability`, `duration`, `model_size`, `segments` (each with `id`, `text`, `start`, `end`, and `words` entries containing `word`, `start`, `end`, and `probability`), and `ipa_tokens` (`null` unless `--ipa` is passed, in which case entries contain `text`, `ipa`, `start`, and `end`).
 
-Supported `--model` values (default: `base`): `tiny`, `tiny.en`, `base`, `base.en`, `small`, `small.en`, `medium`, `medium.en`, `large-v3`, `turbo`. Optional flags: `--backend {faster-whisper,openai-whisper}` (default: `faster-whisper`), `--language <code>` (optional ISO code; blank auto-detects), `--device {auto,cpu,cuda}` (default: `auto`), `--compute-type <type>` (`faster-whisper` only, default: `int8`), `--no-vad` (`faster-whisper` only), `--align {none,energy,forced}` (default: `energy`), `--ipa`, `--ipa-mode {g2p,acoustic}` (default: `g2p`, requires `--ipa`).
+Supported `--model` values (default: `base`): `tiny`, `tiny.en`, `base`, `base.en`, `small`, `small.en`, `medium`, `medium.en`, `large-v3`, `turbo`.
+
+Optional flags (run `uv run phoneme-toolkit transcribe --help` for full details):
+- `--backend {faster-whisper,openai-whisper}` (default: `faster-whisper`)
+- `--language <code>` (optional ISO code; blank auto-detects)
+- `--device {auto,cpu,cuda}` (default: `auto`)
+- `--compute-type <type>` (`faster-whisper` only, default: `int8`)
+- `--no-vad` (`faster-whisper` only)
+- `--align {none,energy,forced}` (default: `energy`)
+- `--ipa` and `--ipa-mode {g2p,acoustic}` (default: `g2p`; ignored unless `--ipa` is passed)
 
 ### Waveform & timestamp alignment
 
@@ -73,7 +82,7 @@ Waveform extraction scales resolution with clip length (~10 ms buckets, `200`–
 
 `faster-whisper` is the default backend. To enable `openai-whisper`, install the optional extra (`uv sync --extra openai-whisper` or `pip install 'phoneme-toolkit[openai-whisper]'`) and select it in the toolbar or with `--backend openai-whisper`. Audio decoding is handled internally via PyAV (`av`).
 
-To integrate another STT model, add a member to `BackendName` in `src/phoneme_toolkit/schemas.py`, implement the `Transcriber` protocol (`transcribe(audio_path: Path, *, language: str | None = None) -> TranscriptResult` from `src/phoneme_toolkit/backends/base.py`) — and optionally `SampleTranscriber` for single-pass audio decoding — in a new module under `src/phoneme_toolkit/backends/`, and register a `BackendSpec` entry in `_REGISTRY` in `src/phoneme_toolkit/backends/__init__.py` (which backs `is_backend_available`, `backend_install_hint`, and `create_transcriber`).
+To integrate another STT model, add a member to `BackendName` in `src/phoneme_toolkit/schemas.py`, implement the `Transcriber` protocol (`transcribe(audio_path: Path, *, language: str | None = None) -> TranscriptResult` from `src/phoneme_toolkit/backends/base.py`) — and optionally `SampleTranscriber` for single-pass audio decoding — in a new module under `src/phoneme_toolkit/backends/`, and register a `BackendSpec` entry in `_REGISTRY` in `src/phoneme_toolkit/backends/__init__.py` (which backs `is_backend_available`, `available_backends`, `backend_install_hint`, and `create_transcriber`).
 
 ## Roadmap
 

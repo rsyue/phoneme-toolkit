@@ -37,7 +37,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="phoneme-toolkit",
         description="Local Whisper speech-to-text studio and CLI with aligned word and IPA timelines.",
-        epilog="When no subcommand is given (or flags are passed directly), defaults to `serve`.",
+        epilog="When no subcommand is given (or non-help flags are passed directly), defaults to `serve`.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -55,7 +55,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=WhisperModelSize.BASE,
         help="Whisper model size (default: base).",
     )
-    tx.add_argument("--language", default=None, help="ISO language code (optional).")
+    tx.add_argument(
+        "--language", default=None, help="ISO language code (optional; blank auto-detects)."
+    )
     tx.add_argument(
         "--device",
         choices=("auto", "cpu", "cuda"),
@@ -92,7 +94,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=IpaMode,
         choices=list(IpaMode),
         default=IpaMode.G2P,
-        help="IPA source: word G2P (default) or acoustic Wav2Vec2 phones (requires --ipa).",
+        help="IPA source: word G2P (default) or acoustic Wav2Vec2 phones; ignored unless --ipa is passed.",
     )
     return parser
 
