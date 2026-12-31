@@ -44,7 +44,7 @@ def _write_silence(path: Path) -> None:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(16000)
-        wav.writeframes(b"\x00\x00" * 1600)
+        wav.writeframes(b"\x00\x00" * 16000)
 
 
 def test_transcriber_maps_words_and_clamps_bounds(tmp_path: Path) -> None:

@@ -48,24 +48,37 @@ def is_openai_whisper_available() -> bool:
         return False
 
 
-def _convert_dict_segment(raw: Mapping[str, Any]) -> TranscriptSegment:
+def _or_default(value: float | int | None, default: float) -> float:
+    return default if value is None else float(value)
+
+
+def _convert_dict_segment(raw: Mapping[str, Any], *, max_end: float) -> TranscriptSegment:
     words: list[TranscriptWord] = []
     for item in raw.get("words") or ():
-        w_start, w_end = clamp_time_span(item.get("start", 0.0), item.get("end", 0.0))
+        w_start, w_end = clamp_time_span(
+            _or_default(item.get("start"), 0.0),
+            _or_default(item.get("end"), 0.0),
+            max_end=max_end,
+        )
         words.append(
             TranscriptWord(
-                word=str(item.get("word", "")).strip(),
+                word=str(item.get("word") or "").strip(),
                 start=w_start,
                 end=w_end,
-                probability=clamp_probability(item.get("probability", 1.0)),
+                probability=clamp_probability(_or_default(item.get("probability"), 1.0)),
             )
         )
-    seg_start, seg_end = clamp_time_span(raw.get("start", 0.0), raw.get("end", 0.0))
+    seg_start, seg_end = clamp_time_span(
+        _or_default(raw.get("start"), 0.0),
+        _or_default(raw.get("end"), 0.0),
+        max_end=max_end,
+    )
+    raw_id = raw.get("id")
     return TranscriptSegment(
-        id=int(raw.get("id", 0)),
+        id=0 if raw_id is None else int(raw_id),
         start=seg_start,
         end=seg_end,
-        text=str(raw.get("text", "")).strip(),
+        text=str(raw.get("text") or "").strip(),
         words=words,
     )
 
@@ -128,7 +141,10 @@ class OpenAIWhisperTranscriber:
             )
         selected_language = self._config.language if language is None else language
         raw = model.transcribe(samples, word_timestamps=True, language=selected_language)
-        segments = [_convert_dict_segment(seg) for seg in raw.get("segments") or ()]
+        duration = float(samples.size / sample_rate)
+        segments = [
+            _convert_dict_segment(seg, max_end=duration) for seg in raw.get("segments") or ()
+        ]
         if self._config.alignment == AlignmentMode.ENERGY:
             segments = refine_word_timestamps(segments, samples, sample_rate)
         elif self._config.alignment == AlignmentMode.FORCED:
@@ -136,12 +152,12 @@ class OpenAIWhisperTranscriber:
             if self._forced_aligner is None:
                 self._forced_aligner = Wav2Vec2ForcedAligner()
             segments = self._forced_aligner.align(segments, audio_path)
-        duration = float(samples.size / sample_rate)
+        detected_language = raw.get("language") or selected_language
         return TranscriptResult(
-            text=str(raw.get("text", "")).strip()
+            text=str(raw.get("text") or "").strip()
             or " ".join(seg.text for seg in segments if seg.text),
-            language=str(raw.get("language") or selected_language or "unknown"),
-            language_probability=1.0,
+            language=str(detected_language or "unknown"),
+            language_probability=1.0 if detected_language else 0.0,
             duration=duration,
             model_size=self._config.model_size,
             segments=segments,

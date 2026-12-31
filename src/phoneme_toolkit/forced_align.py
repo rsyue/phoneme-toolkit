@@ -209,14 +209,17 @@ def align_words_from_emissions(
     *,
     blank_id: int = 0,
     word_delimiter: str = "|",
+    num_samples: int | None = None,
+    sample_rate: int = 16000,
 ) -> list[TranscriptSegment]:
     """Align Whisper word timestamps directly to Wav2Vec2 CTC emission frames.
 
     Folds case for single-case vocabularies (e.g. `wav2vec2-base-960h`), preserves case
     for mixed-case vocabularies, skips `blank_id`/`word_delimiter` chars, converts aligned
-    frames with exclusive ends `(end_frame + 1) * frame_s` clamped monotonically to 0.1 ms,
-    and returns `list(segments)` unchanged if duration is invalid, no tokens match, or
-    emissions are too short for alignment.
+    frames using Wav2Vec2 CNN frame bounds when `sample_rate == 16000` and `num_samples`
+    matches the emission frame count (proportional timing otherwise), clamps monotonically
+    to 0.1 ms, and returns `list(segments)` unchanged if duration is invalid, no tokens
+    match, or emissions are too short for alignment.
     """
     if not math.isfinite(duration_s) or duration_s <= 0.0:
         return list(segments)
@@ -229,28 +232,30 @@ def align_words_from_emissions(
     if not token_ids:
         return list(segments)
     probs = _validate_ctc_inputs(log_probs, [], blank_id)
-    if not _check_token_ids_and_budget(probs.shape[0], probs.shape[1], token_ids):
+    num_frames = probs.shape[0]
+    if not _check_token_ids_and_budget(num_frames, probs.shape[1], token_ids):
         return list(segments)
     spans = _viterbi_ctc_align_validated(probs, token_ids, blank_id)
-    frame_s = duration_s / probs.shape[0]
+    use_cnn = acoustic_ipa._matches_wav2vec2_cnn(num_frames, num_samples, sample_rate)
     limits, upcoming = [_floor_tenth_ms(duration_s)] * len(flat_words), _floor_tenth_ms(duration_s)
     for idx in range(len(flat_words) - 1, -1, -1):
         limits[idx] = upcoming
         slc = word_slices[idx]
         if slc is not None:
-            upcoming = _floor_tenth_ms(spans[slc[0]][0] * frame_s)
+            w_start, _ = acoustic_ipa._frame_bounds_s(
+                spans[slc[0]][0], spans[slc[1]][1] + 1, num_frames, duration_s, use_cnn
+            )
+            upcoming = _floor_tenth_ms(w_start)
     aligned_words: list[TranscriptWord] = []
     prev_end = 0.0
     for idx, (word, slc) in enumerate(zip(flat_words, word_slices, strict=True)):
         if slc is None:
             s, e = clamp_round_pair(word.start, word.end, prev_end, max(prev_end, limits[idx]))
         else:
-            s, e = clamp_round_pair(
-                spans[slc[0]][0] * frame_s,
-                (spans[slc[1]][1] + 1) * frame_s,
-                prev_end,
-                duration_s,
+            raw_s, raw_e = acoustic_ipa._frame_bounds_s(
+                spans[slc[0]][0], spans[slc[1]][1] + 1, num_frames, duration_s, use_cnn
             )
+            s, e = clamp_round_pair(raw_s, raw_e, prev_end, duration_s)
         aligned_words.append(word.model_copy(update={"start": s, "end": e}))
         prev_end = e
     return _rebuild_segments(segments, aligned_words, duration_s)
@@ -297,8 +302,14 @@ class Wav2Vec2ForcedAligner:
             return seg.model_copy(update={"start": s, "end": e})
         seg_lo = min(w.start for w in seg.words)
         seg_hi = max(w.end for w in seg.words)
+        if next_start is not None:
+            mid_limit = (min(duration_s, seg_hi) + min(duration_s, next_start)) / 2.0
+            seg_max_end = min(duration_s, max(prev_end, mid_limit))
+        else:
+            seg_max_end = duration_s
         win_start = min(duration_s, max(0.0, seg_lo - _SEGMENT_PAD_S))
-        win_end = min(duration_s, max(seg_hi + _SEGMENT_PAD_S, win_start + _MIN_SEGMENT_WINDOW_S))
+        padded_end = min(seg_hi + _SEGMENT_PAD_S, seg_max_end)
+        win_end = min(duration_s, max(padded_end, win_start + _MIN_SEGMENT_WINDOW_S))
         i0 = max(0, min(samples.size, int(win_start * sample_rate)))
         i1 = min(samples.size, max(i0, int(math.ceil(win_end * sample_rate))))
         win_samples = i1 - i0
@@ -308,7 +319,7 @@ class Wav2Vec2ForcedAligner:
                 seg.id,
                 win_samples,
             )
-            return _clamp_segment_words(seg, prev_end, duration_s)
+            return _clamp_segment_words(seg, prev_end, seg_max_end)
         actual_start = i0 / sample_rate
         actual_dur = win_samples / sample_rate
         shifted_words = [
@@ -326,7 +337,13 @@ class Wav2Vec2ForcedAligner:
         log_probs, loaded = self._loader.predict_log_probs(samples[i0:i1], sample_rate)
         try:
             aligned_local = align_words_from_emissions(
-                [shifted_seg], log_probs, loaded.vocab, actual_dur, blank_id=loaded.blank_id
+                [shifted_seg],
+                log_probs,
+                loaded.vocab,
+                actual_dur,
+                blank_id=loaded.blank_id,
+                num_samples=win_samples,
+                sample_rate=sample_rate,
             )[0]
         except _AlignmentBudgetError as err:
             logger.warning("Skipping forced alignment for segment %s: %s", seg.id, err)
@@ -339,7 +356,7 @@ class Wav2Vec2ForcedAligner:
         cursor_end = prev_end
         for w in aligned_local.words:
             s, e = clamp_round_pair(
-                w.start + actual_start, w.end + actual_start, cursor_end, duration_s
+                w.start + actual_start, w.end + actual_start, cursor_end, seg_max_end
             )
             out_words.append(w.model_copy(update={"start": s, "end": e}))
             cursor_end = e

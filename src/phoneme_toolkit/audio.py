@@ -29,6 +29,19 @@ def _leading_trim_samples(
     return max(0, round(-offset_s * sample_rate))
 
 
+def _finalize_samples(
+    chunks: list[npt.NDArray[np.float32]], trim: int, audio_path: Path
+) -> npt.NDArray[np.float32]:
+    samples = np.concatenate(chunks) if chunks else np.empty(0, dtype=np.float32)
+    if trim > 0:
+        samples = samples[trim:]
+    if samples.size == 0:
+        raise ValueError(f"No decodable audio samples found in {audio_path}")
+    if not bool(np.isfinite(samples).all()):
+        raise ValueError(f"Decoded audio contains non-finite samples: {audio_path}")
+    return samples
+
+
 def decode_mono_audio(
     audio_path: Path, target_sample_rate: int = 16000
 ) -> tuple[npt.NDArray[np.float32], int]:
@@ -36,7 +49,7 @@ def decode_mono_audio(
 
     Streams container frames lazily into the resampler, trims negative priming
     offsets when present, raises `FileNotFoundError` when missing, and raises
-    `ValueError` if unreadable or empty.
+    `ValueError` if unreadable, empty, or containing non-finite samples.
     """
     if not audio_path.is_file():
         raise FileNotFoundError(f"Audio file not found: {audio_path}")
@@ -65,12 +78,7 @@ def decode_mono_audio(
                     chunks.append(np.asarray(out.to_ndarray(), dtype=np.float32).reshape(-1))
     except av.error.FFmpegError as err:
         raise ValueError(f"Failed to decode audio file {audio_path}: {err}") from err
-    samples = np.concatenate(chunks) if chunks else np.empty(0, dtype=np.float32)
-    if trim > 0:
-        samples = samples[trim:]
-    if samples.size == 0:
-        raise ValueError(f"No decodable audio samples found in {audio_path}")
-    return samples, target_sample_rate
+    return _finalize_samples(chunks, trim, audio_path), target_sample_rate
 
 
 def extract_waveform_from_samples(

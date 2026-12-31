@@ -52,13 +52,13 @@ class _FakeOpenAIModel:
         }
 
 
-def _wav_bytes() -> bytes:
+def _wav_bytes(n_frames: int = 16000) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(16000)
-        wav.writeframes(b"\x00\x00" * 1600)
+        wav.writeframes(b"\x00\x00" * n_frames)
     return buf.getvalue()
 
 
@@ -209,5 +209,47 @@ def test_openai_whisper_fallback_normalization(tmp_path: Path) -> None:
     result = OpenAIWhisperTranscriber(cfg, model=_FallbackOpenAIModel()).transcribe(wav_path)
     assert result.text == "First second"
     assert result.language == "unknown"
+    assert result.language_probability == 0.0
     assert len(result.segments) == 2
     assert result.segments[0].words == [] and result.segments[1].words == []
+
+
+def test_openai_whisper_none_fields_duration_clamp_and_sample_validation(tmp_path: Path) -> None:
+    class _EdgeOpenAIModel:
+        def transcribe(
+            self, audio: npt.NDArray[np.float32], *, word_timestamps: bool, language: str | None
+        ) -> dict[str, Any]:
+            return {
+                "text": "edge",
+                "language": "en",
+                "segments": [
+                    {
+                        "id": None,
+                        "start": None,
+                        "end": 5.0,
+                        "text": "edge",
+                        "words": [{"word": "edge", "start": None, "end": 5.0, "probability": None}],
+                    }
+                ],
+            }
+
+    wav_path = tmp_path / "edge.wav"
+    wav_path.write_bytes(_wav_bytes(n_frames=16000))
+    cfg = TranscriptionConfig(
+        backend=BackendName.OPENAI_WHISPER,
+        model_size=WhisperModelSize.TINY,
+        alignment=AlignmentMode.NONE,
+    )
+    res = OpenAIWhisperTranscriber(cfg, model=_EdgeOpenAIModel()).transcribe(wav_path)
+    assert res.segments[0].id == 0 and res.segments[0].end == 1.0
+    w = res.segments[0].words[0]
+    assert (w.start, w.end, w.probability) == (0.0, 1.0, 1.0)
+
+    with pytest.raises(ValueError, match="floating-point"):
+        OpenAIWhisperTranscriber(cfg).transcribe_samples(
+            cast(npt.NDArray[np.float32], np.zeros(1600, dtype=np.int16)), 16000
+        )
+    with pytest.raises(ValueError, match="finite"):
+        OpenAIWhisperTranscriber(cfg).transcribe_samples(
+            np.array([0.0, float("nan")], dtype=np.float32), 16000
+        )

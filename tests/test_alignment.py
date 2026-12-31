@@ -166,3 +166,30 @@ def test_rounding_boundary_max_buckets_and_over_trim(
     monkeypatch.setattr("phoneme_toolkit.audio._leading_trim_samples", lambda *_a, **_k: 500)
     with pytest.raises(ValueError, match="No decodable audio samples"):
         decode_mono_audio(wav_path)
+
+
+def test_empty_segment_cap_low_level_noise_and_hop_rounding() -> None:
+    # Empty segment before a word-bearing segment must not overlap past the next word start.
+    samples = _burst_signal([(0.50, 0.90)], duration_s=2.0)
+    segs = [
+        TranscriptSegment(id=0, start=0.0, end=2.0, text="", words=[]),
+        TranscriptSegment(
+            id=1,
+            start=0.50,
+            end=0.90,
+            text="hi",
+            words=[TranscriptWord(word="hi", start=0.50, end=0.90, probability=0.9)],
+        ),
+    ]
+    out = refine_word_timestamps(segs, samples, 16000)
+    assert out[0].end <= out[1].start
+
+    # Flat 1e-5 noise stays inactive instead of marking 100% of frames as speech.
+    flat = np.full(400, 1e-5, dtype=np.float32)
+    assert not bool(compute_activity_mask(flat, AlignmentParams()).any())
+
+    # Exact hop multiples (e.g. 0.145 / 0.005 = 28.999999999999996) must not truncate a frame early.
+    from phoneme_toolkit.acoustic_ipa import _time_to_frame
+
+    assert _time_to_frame(0.145, 80 / 16000, 100) == 29
+    assert _time_to_frame(0.29, 80 / 16000, 100) == 58

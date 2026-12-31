@@ -7,10 +7,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+import numpy as np
+
 from phoneme_toolkit.schemas import AlignmentMode, TranscriptResult, TranscriptSegment
 
 if TYPE_CHECKING:
-    import numpy as np
     import numpy.typing as npt
 
 
@@ -53,12 +54,19 @@ class ForcedAlignerLike(Protocol):
     ) -> list[TranscriptSegment]: ...
 
 
-def clamp_time_span(start: float, end: float) -> tuple[float, float]:
+def clamp_time_span(
+    start: float, end: float, *, max_end: float | None = None
+) -> tuple[float, float]:
     """Return finite, non-negative, ordered `(start, end)` bounds in seconds."""
+    limit = float(max_end) if max_end is not None and math.isfinite(max_end) else None
     s_raw = float(start)
     e_raw = float(end)
     s = max(0.0, s_raw) if math.isfinite(s_raw) else 0.0
+    if limit is not None:
+        s = min(s, max(0.0, limit))
     e = max(s, e_raw) if math.isfinite(e_raw) else s
+    if limit is not None:
+        e = max(s, min(e, max(0.0, limit)))
     return s, e
 
 
@@ -79,5 +87,9 @@ def validate_sample_inputs(
         raise ValueError(f"transcribe_samples expects 16000 Hz audio, got {sample_rate}")
     if samples.ndim != 1 or samples.size == 0:
         raise ValueError(f"samples must be non-empty 1D mono audio, got shape {samples.shape}")
+    if not np.issubdtype(samples.dtype, np.floating):
+        raise ValueError(f"samples must have a floating-point dtype, got {samples.dtype}")
+    if not bool(np.isfinite(samples).all()):
+        raise ValueError("samples must contain only finite floating-point values")
     if alignment == AlignmentMode.FORCED and audio_path is None:
         raise ValueError("audio_path is required when alignment='forced'.")
