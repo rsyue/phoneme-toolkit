@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import MappingProxyType
 
+from phoneme_toolkit.backends import openai_whisper as _openai_whisper
 from phoneme_toolkit.backends.base import (
     BackendUnavailableError,
     ForcedAlignerLike,
@@ -15,7 +17,6 @@ from phoneme_toolkit.backends.faster_whisper import WhisperTranscriber
 from phoneme_toolkit.backends.openai_whisper import (
     OPENAI_WHISPER_INSTALL_HINT,
     OpenAIWhisperTranscriber,
-    is_openai_whisper_available,
 )
 from phoneme_toolkit.schemas import BackendName, TranscriptionConfig
 
@@ -29,18 +30,18 @@ class BackendSpec:
     install_hint: str
 
 
-_REGISTRY: dict[BackendName, BackendSpec] = {
-    BackendName.FASTER_WHISPER: BackendSpec(
-        factory=WhisperTranscriber,
-        is_available=lambda: True,
-        install_hint="The 'faster-whisper' backend is included by default.",
-    ),
-    BackendName.OPENAI_WHISPER: BackendSpec(
-        factory=OpenAIWhisperTranscriber,
-        is_available=is_openai_whisper_available,
-        install_hint=OPENAI_WHISPER_INSTALL_HINT,
-    ),
-}
+_REGISTRY = MappingProxyType(
+    {
+        BackendName.FASTER_WHISPER: BackendSpec(
+            WhisperTranscriber, lambda: True, "The 'faster-whisper' backend is included by default."
+        ),
+        BackendName.OPENAI_WHISPER: BackendSpec(
+            OpenAIWhisperTranscriber,
+            lambda: _openai_whisper.is_openai_whisper_available(),
+            OPENAI_WHISPER_INSTALL_HINT,
+        ),
+    }
+)
 
 
 def _get_spec(backend: BackendName) -> BackendSpec:
@@ -51,7 +52,7 @@ def _get_spec(backend: BackendName) -> BackendSpec:
 
 
 def is_backend_available(backend: BackendName) -> bool:
-    """Return True when the requested transcription backend spec is importable."""
+    """Return True when the requested transcription backend spec is discoverable."""
     return _get_spec(backend).is_available()
 
 
@@ -61,8 +62,8 @@ def backend_install_hint(backend: BackendName) -> str:
 
 
 def available_backends() -> list[BackendName]:
-    """Return all backends whose module specs are importable (fast check, no heavy imports)."""
-    return [name for name, spec in _REGISTRY.items() if spec.is_available()]
+    """Return all backends whose module specs are discoverable (fast check, no heavy imports)."""
+    return [name for name in BackendName if is_backend_available(name)]
 
 
 def create_transcriber(config: TranscriptionConfig | None = None) -> Transcriber:

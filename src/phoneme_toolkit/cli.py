@@ -11,11 +11,16 @@ import threading
 import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TextIO
 
 import uvicorn
 
-from phoneme_toolkit import _wav2vec2, acoustic_ipa
-from phoneme_toolkit.backends import BackendUnavailableError
+from phoneme_toolkit import acoustic_ipa
+from phoneme_toolkit.backends import (
+    BackendUnavailableError,
+    backend_install_hint,
+    is_backend_available,
+)
 from phoneme_toolkit.forced_align import FORCED_ALIGN_INSTALL_HINT, ForcedAlignUnavailableError
 from phoneme_toolkit.pipeline import transcribe_and_align
 from phoneme_toolkit.schemas import (
@@ -148,13 +153,24 @@ def _fail(err: BaseException) -> None:
     sys.exit(1)
 
 
+_cli_log_handler: logging.StreamHandler[TextIO] | None = None
+
+
 def _configure_logging() -> None:
+    global _cli_log_handler
     pkg_logger = logging.getLogger("phoneme_toolkit")
+    if pkg_logger.level == logging.NOTSET:
+        pkg_logger.setLevel(logging.WARNING)
+    if logging.getLogger().handlers:
+        return
+    if _cli_log_handler is not None and _cli_log_handler in pkg_logger.handlers:
+        _cli_log_handler.setStream(sys.stderr)
+        return
     if not pkg_logger.handlers:
-        handler = logging.StreamHandler(sys.stderr)
+        handler: logging.StreamHandler[TextIO] = logging.StreamHandler(sys.stderr)
         handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
         pkg_logger.addHandler(handler)
-    pkg_logger.setLevel(logging.WARNING)
+        _cli_log_handler = handler
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -170,10 +186,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         except ValueError as err:
             _fail(err)
         return
-    if args.align == AlignmentMode.FORCED and not _wav2vec2.is_acoustic_available():
+    if not is_backend_available(args.backend):
+        print(f"Error: {backend_install_hint(args.backend)}", file=sys.stderr)
+        sys.exit(1)
+    if args.align == AlignmentMode.FORCED and not acoustic_ipa.is_acoustic_available():
         print(f"Error: {FORCED_ALIGN_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
-    if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not _wav2vec2.is_acoustic_available():
+    if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not acoustic_ipa.is_acoustic_available():
         print(f"Error: {acoustic_ipa.ACOUSTIC_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
     config = TranscriptionConfig(

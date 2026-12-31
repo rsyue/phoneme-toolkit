@@ -127,8 +127,8 @@ class WhisperTranscriber:
         audio_path: Path | None = None,
         vad_filter: bool | None = None,
     ) -> TranscriptResult:
-        """Transcribe pre-decoded 16 kHz mono samples; pass `audio_path` when `alignment='forced'`."""
-        validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
+        """Transcribe 16 kHz mono `samples` and return raw Whisper word timestamps."""
+        validate_sample_inputs(samples, sample_rate)
         selected_language = self._config.language if language is None else language
         use_vad = self._config.vad_filter if vad_filter is None else vad_filter
         duration = float(samples.size / sample_rate)
@@ -152,9 +152,7 @@ class WhisperTranscriber:
         )
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
-        """Transcribe `audio_path` via PyAV decoding and return word-aligned timestamps."""
+        """Transcribe `audio_path` via PyAV decoding; use `transcribe_audio` for post-alignment."""
         # Pass decoded float32 samples directly so PyAV 19+ avoids faster-whisper's removed metadata_errors arg.
         samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
-        return self.transcribe_samples(
-            samples, sample_rate, language=language, audio_path=audio_path
-        )
+        return self.transcribe_samples(samples, sample_rate, language=language)

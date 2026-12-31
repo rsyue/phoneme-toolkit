@@ -169,15 +169,20 @@ def test_transcriber_forwards_vad_and_alignment_none(
         "phoneme_toolkit.pipeline.create_transcriber",
         lambda cfg: WhisperTranscriber(cfg, model=_SpyModel()),
     )
-    res_none = transcribe_audio(
-        audio_path,
-        TranscriptionConfig(model_size=WhisperModelSize.TINY, alignment=AlignmentMode.NONE),
-    )
+    cfg_none = TranscriptionConfig(model_size=WhisperModelSize.TINY, alignment=AlignmentMode.NONE)
+    res_none = transcribe_audio(audio_path, cfg_none)
     assert (res_none.segments[0].words[0].start, res_none.segments[0].words[0].end) == (0.01, 1.0)
     assert not refine_called
-    assert calls == [
+    energy_calls: list[int] = []
+
+    def _spy_refine(segs: list[TranscriptSegment], _s: object, sr: int) -> list[TranscriptSegment]:
+        energy_calls.append(sr)
+        return segs
+
+    monkeypatch.setattr("phoneme_toolkit.pipeline.refine_word_timestamps", _spy_refine)
+    cfg_e = TranscriptionConfig(model_size=WhisperModelSize.TINY, vad_filter=False)
+    transcribe_audio(audio_path, cfg_e)
+    assert energy_calls == [16000] and calls[-2:] == [
         (True, {"min_silence_duration_ms": 250}),
         (False, None),
-        (True, {"min_silence_duration_ms": 250}),
     ]
-    assert not refine_called

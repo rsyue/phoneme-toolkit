@@ -23,6 +23,7 @@ from phoneme_toolkit.alignment import (
     compute_rms_envelope,
 )
 from phoneme_toolkit.audio import decode_mono_audio
+from phoneme_toolkit.backends.base import validate_sample_inputs
 from phoneme_toolkit.schemas import IpaToken
 
 DEFAULT_ACOUSTIC_MODEL = "facebook/wav2vec2-xlsr-53-espeak-cv-ft"
@@ -37,7 +38,7 @@ class AcousticUnavailableError(RuntimeError):
 
 
 def is_acoustic_available() -> bool:
-    """Return True when both `torch` and `transformers` specs are importable."""
+    """Return True when both `torch` and `transformers` specs are discoverable."""
     return _wav2vec2.is_acoustic_available()
 
 
@@ -240,7 +241,8 @@ class AcousticPhonemeRecognizer:
     def recognize_samples(
         self, samples: npt.NDArray[np.float32], sample_rate: int
     ) -> list[IpaToken]:
-        """Decode spoken IPA phones from mono `samples` aligned to CNN and RMS bounds."""
+        """Decode spoken IPA phones from 16 kHz mono `samples` aligned to CNN and RMS bounds."""
+        validate_sample_inputs(samples, sample_rate)
         loaded = self._loader.load()
         duration_s = float(samples.size / sample_rate)
         predicted = self._loader.predict_ids(samples, sample_rate)

@@ -127,14 +127,16 @@ def test_cli_acoustic_ipa_error_handling(
         model_size=WhisperModelSize.TINY,
         segments=[],
     )
-    monkeypatch.setattr("phoneme_toolkit._wav2vec2.is_acoustic_available", lambda: True)
+
+    class _StaticTx:
+        def transcribe(self, _p: Path, *, language: str | None = None) -> TranscriptResult:
+            return sample
+
+    monkeypatch.setattr("phoneme_toolkit.acoustic_ipa.is_acoustic_available", lambda: True)
+    monkeypatch.setattr("phoneme_toolkit.pipeline.create_transcriber", lambda _cfg: _StaticTx())
     monkeypatch.setattr(
         "phoneme_toolkit.pipeline.decode_mono_audio",
         lambda _p, target_sample_rate=16000: (np.zeros(1600, dtype=np.float32), 16000),
-    )
-    monkeypatch.setattr(
-        "phoneme_toolkit.pipeline.create_transcriber",
-        lambda _cfg: type("_T", (), {"transcribe": lambda _s, _p, language=None: sample})(),
     )
 
     class _FailingRecognizer:
@@ -148,12 +150,9 @@ def test_cli_acoustic_ipa_error_handling(
     assert "acoustic decode failed" in capsys.readouterr().err
 
 
-def test_cli_single_decode_and_lazy_package_exports(
+def test_cli_single_decode_pipeline(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import subprocess
-    import sys
-
     from phoneme_toolkit.schemas import IpaToken, TranscriptSegment, TranscriptWord
 
     decode_calls = 0
@@ -175,37 +174,29 @@ def test_cli_single_decode_and_lazy_package_exports(
     )
 
     class _SampleTx:
-        def transcribe(self, _p: Path, *, language: str | None = None) -> TranscriptResult:
-            raise AssertionError("should use transcribe_samples")
+        def transcribe(self, *_: object, **__: object) -> TranscriptResult:
+            raise AssertionError("expected transcribe_samples")
 
-        def transcribe_samples(
-            self,
-            _s: np.ndarray,
-            _sr: int,
-            *,
-            language: str | None = None,
-            audio_path: Path | None = None,
-            vad_filter: bool | None = None,
-        ) -> TranscriptResult:
+        def transcribe_samples(self, *_: object, **__: object) -> TranscriptResult:
             return sample
 
     class _SampleAligner:
-        def align(self, segs: object, _p: Path) -> list[TranscriptSegment]:
-            raise AssertionError("should use align_samples")
+        def align(self, *_: object) -> list[TranscriptSegment]:
+            raise AssertionError("expected align_samples")
 
         def align_samples(
-            self, segs: list[TranscriptSegment], _s: np.ndarray, _sr: int
+            self, segs: list[TranscriptSegment], *_: object
         ) -> list[TranscriptSegment]:
             return segs
 
     class _SampleRecognizer:
-        def recognize(self, _p: Path) -> list[IpaToken]:
-            raise AssertionError("should use recognize_samples")
+        def recognize(self, *_: object) -> list[IpaToken]:
+            raise AssertionError("expected recognize_samples")
 
-        def recognize_samples(self, _s: np.ndarray, _sr: int) -> list[IpaToken]:
+        def recognize_samples(self, *_: object) -> list[IpaToken]:
             return [IpaToken(text="h", ipa="h", start=0.0, end=0.1)]
 
-    monkeypatch.setattr("phoneme_toolkit._wav2vec2.is_acoustic_available", lambda: True)
+    monkeypatch.setattr("phoneme_toolkit.acoustic_ipa.is_acoustic_available", lambda: True)
     monkeypatch.setattr("phoneme_toolkit.pipeline.decode_mono_audio", _spy_decode)
     monkeypatch.setattr("phoneme_toolkit.pipeline.create_transcriber", lambda _c: _SampleTx())
     monkeypatch.setattr("phoneme_toolkit.pipeline.Wav2Vec2ForcedAligner", _SampleAligner)
@@ -221,17 +212,39 @@ def test_cli_single_decode_and_lazy_package_exports(
             "acoustic",
         ]
     )
-    assert decode_calls == 1
-    assert json.loads(capsys.readouterr().out)["ipa_tokens"][0]["ipa"] == "h"
+    assert decode_calls == 1 and json.loads(capsys.readouterr().out)["ipa_tokens"][0]["ipa"] == "h"
 
+
+def test_lazy_package_exports() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, phoneme_toolkit; assert 'fastapi' not in sys.modules; "
+        "assert hasattr(phoneme_toolkit, 'IpaToken'); assert 'create_app' in dir(phoneme_toolkit)"
+    )
     probe = subprocess.run(  # noqa: S603 -- fixed interpreter probe
-        [
-            sys.executable,
-            "-c",
-            "import sys, phoneme_toolkit; assert 'fastapi' not in sys.modules; assert hasattr(phoneme_toolkit, 'IpaToken')",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
+        [sys.executable, "-c", code], check=False, capture_output=True, text=True
     )
     assert probe.returncode == 0, probe.stderr
+
+
+def test_configure_logging_preserves_level_and_rebinds_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import logging
+
+    pkg, root = logging.getLogger("phoneme_toolkit"), logging.getLogger()
+    monkeypatch.setattr(pkg, "level", logging.INFO)
+    monkeypatch.setattr(pkg, "handlers", [])
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(cli, "_cli_log_handler", None)
+    s1, s2 = io.StringIO(), io.StringIO()
+    monkeypatch.setattr("sys.stderr", s1)
+    cli._configure_logging()
+    assert pkg.level == logging.INFO and len(pkg.handlers) == 1
+    monkeypatch.setattr("sys.stderr", s2)
+    cli._configure_logging()
+    pkg.warning("hello")
+    assert len(pkg.handlers) == 1 and "hello" in s2.getvalue() and not s1.getvalue()

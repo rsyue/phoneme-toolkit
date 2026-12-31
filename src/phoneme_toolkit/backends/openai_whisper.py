@@ -126,15 +126,11 @@ class OpenAIWhisperTranscriber:
         audio_path: Path | None = None,
         vad_filter: bool | None = None,
     ) -> TranscriptResult:
-        """Transcribe pre-decoded 16 kHz mono samples; pass `audio_path` when `alignment='forced'`."""
-        validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
+        """Transcribe 16 kHz mono `samples` and return raw Whisper word timestamps."""
+        validate_sample_inputs(samples, sample_rate)
         use_vad = self._config.vad_filter if vad_filter is None else vad_filter
         if use_vad:
-            log = logger.warning if vad_filter is True else logger.debug
-            log(
-                "vad_filter=True is ignored by the openai-whisper backend (alignment=%s).",
-                self._config.alignment.value,
-            )
+            logger.warning("vad_filter=True is ignored by the openai-whisper backend.")
         selected_language = self._config.language if language is None else language
         duration = float(samples.size / sample_rate)
         with self._lock:
@@ -157,10 +153,8 @@ class OpenAIWhisperTranscriber:
         )
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
-        """Transcribe `audio_path` via PyAV decoding and normalize output to `TranscriptResult`."""
+        """Transcribe `audio_path` via PyAV decoding; use `transcribe_audio` for post-alignment."""
         if self._model is None and not is_openai_whisper_available():
             raise BackendUnavailableError(OPENAI_WHISPER_INSTALL_HINT)
         samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
-        return self.transcribe_samples(
-            samples, sample_rate, language=language, audio_path=audio_path
-        )
+        return self.transcribe_samples(samples, sample_rate, language=language)

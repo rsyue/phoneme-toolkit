@@ -19,6 +19,7 @@ from phoneme_toolkit._wav2vec2 import (
 )
 from phoneme_toolkit.alignment import clamp_round_pair
 from phoneme_toolkit.audio import decode_mono_audio
+from phoneme_toolkit.backends.base import validate_sample_inputs
 from phoneme_toolkit.schemas import TranscriptSegment, TranscriptWord
 
 logger = logging.getLogger(__name__)
@@ -377,7 +378,12 @@ class Wav2Vec2ForcedAligner:
         samples: npt.NDArray[np.float32],
         sample_rate: int,
     ) -> list[TranscriptSegment]:
-        """Align `segments` per Whisper segment window against pre-decoded mono `samples`."""
+        """Align `segments` per Whisper window against 16 kHz mono `samples`.
+
+        Raises `ForcedAlignUnavailableError` if the `acoustic` extra is missing or broken,
+        `ValueError` if `samples`/`sample_rate` are invalid, or `RuntimeError` on bad model output.
+        """
+        validate_sample_inputs(samples, sample_rate)
         self._loader.load()
         if not any(seg.words for seg in segments):
             return list(segments)

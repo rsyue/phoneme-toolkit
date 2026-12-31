@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from phoneme_toolkit import _wav2vec2
+from phoneme_toolkit import acoustic_ipa
 from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, AcousticUnavailableError
 from phoneme_toolkit.backends import (
     BackendUnavailableError,
@@ -80,26 +80,6 @@ _SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
 
 
 TranscriberFactory = Callable[[TranscriptionConfig], Transcriber]
-
-
-def _run_batch(
-    transcriber: Transcriber,
-    session: AudioSession,
-    language: str | None,
-    alignment: AlignmentMode = AlignmentMode.ENERGY,
-    forced_aligner: ForcedAlignerLike | None = None,
-    vad_filter: bool = True,
-) -> TranscribeResponse:
-    return run_batch(
-        transcriber,
-        session.path,
-        session_id=session.session_id,
-        filename=session.filename,
-        language=language,
-        alignment=alignment,
-        forced_aligner=forced_aligner,
-        vad_filter=vad_filter,
-    )
 
 
 class _BodyTooLargeError(Exception):
@@ -257,7 +237,7 @@ def _check_forced_available(
     if (
         alignment == AlignmentMode.FORCED
         and forced_aligner is None
-        and not _wav2vec2.is_acoustic_available()
+        and not acoustic_ipa.is_acoustic_available()
     ):
         raise HTTPException(status_code=501, detail=FORCED_ALIGN_INSTALL_HINT)
 
@@ -302,7 +282,15 @@ async def _execute_upload(
         )
         transcriber = await run_in_threadpool(get_transcriber, config)
         result = await run_in_threadpool(
-            _run_batch, transcriber, session, normalized_lang, alignment, forced_aligner, vad_filter
+            run_batch,
+            transcriber,
+            session.path,
+            session_id=session.session_id,
+            filename=session.filename,
+            language=normalized_lang,
+            alignment=alignment,
+            forced_aligner=forced_aligner,
+            vad_filter=vad_filter,
         )
         succeeded = True
         return result
@@ -338,7 +326,7 @@ def _register_routes(
         return ModelsResponse(
             models=list(WhisperModelSize),
             available_backends=await run_in_threadpool(available_backends),
-            acoustic_available=_wav2vec2.is_acoustic_available(),
+            acoustic_available=acoustic_ipa.is_acoustic_available(),
         )
 
     @app.post("/api/transcribe", response_model=TranscribeResponse)
@@ -446,7 +434,7 @@ def create_app(
     resolved_aligner = (
         forced_aligner
         if forced_aligner is not None
-        else (Wav2Vec2ForcedAligner() if _wav2vec2.is_acoustic_available() else None)
+        else (Wav2Vec2ForcedAligner() if acoustic_ipa.is_acoustic_available() else None)
     )
     _register_routes(
         app,

@@ -9,68 +9,57 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 import numpy.typing as npt
 
-from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer
-from phoneme_toolkit.alignment import refine_word_timestamps
+from phoneme_toolkit import acoustic_ipa, alignment, backends, forced_align, ipa, schemas
+from phoneme_toolkit._wav2vec2 import WAV2VEC2_SR
 from phoneme_toolkit.audio import decode_mono_audio, extract_waveform_from_samples
-from phoneme_toolkit.backends import (
-    ForcedAlignerLike,
-    SampleTranscriber,
-    Transcriber,
-    create_transcriber,
-)
-from phoneme_toolkit.forced_align import Wav2Vec2ForcedAligner
-from phoneme_toolkit.ipa import words_to_ipa
-from phoneme_toolkit.schemas import (
-    AlignmentMode,
-    IpaMode,
-    IpaToken,
-    TranscribeResponse,
-    TranscriptionConfig,
-    TranscriptResult,
-    TranscriptSegment,
-)
+
+AcousticPhonemeRecognizer = acoustic_ipa.AcousticPhonemeRecognizer
+Wav2Vec2ForcedAligner = forced_align.Wav2Vec2ForcedAligner
+refine_word_timestamps = alignment.refine_word_timestamps
+create_transcriber = backends.create_transcriber
 
 
 @runtime_checkable
 class SampleForcedAlignerLike(Protocol):
-    """Optional forced-aligner interface operating on pre-decoded 16 kHz mono samples."""
+    """Forced-aligner extension operating on pre-decoded 16 kHz mono samples."""
 
     def align_samples(
         self,
-        segments: Sequence[TranscriptSegment],
+        segments: Sequence[schemas.TranscriptSegment],
         samples: npt.NDArray[np.float32],
         sample_rate: int,
-    ) -> list[TranscriptSegment]: ...
+    ) -> list[schemas.TranscriptSegment]: ...
 
 
+@runtime_checkable
 class AcousticRecognizerLike(Protocol):
     """Minimal interface expected from acoustic phoneme recognizers."""
 
-    def recognize(self, audio_path: Path) -> list[IpaToken]: ...
+    def recognize(self, audio_path: Path) -> list[schemas.IpaToken]: ...
 
 
 @runtime_checkable
 class SampleAcousticRecognizerLike(Protocol):
-    """Optional acoustic recognizer interface operating on pre-decoded 16 kHz mono samples."""
+    """Acoustic recognizer extension operating on pre-decoded 16 kHz mono samples."""
 
     def recognize_samples(
         self, samples: npt.NDArray[np.float32], sample_rate: int
-    ) -> list[IpaToken]: ...
+    ) -> list[schemas.IpaToken]: ...
 
 
 def align_transcript(
-    segments: Sequence[TranscriptSegment],
+    segments: Sequence[schemas.TranscriptSegment],
     samples: npt.NDArray[np.float32],
     sample_rate: int,
     audio_path: Path,
-    alignment: AlignmentMode,
+    mode: schemas.AlignmentMode,
     *,
-    forced_aligner: ForcedAlignerLike | None = None,
-) -> list[TranscriptSegment]:
-    """Run post-transcription word alignment on pre-decoded samples when possible."""
-    if alignment == AlignmentMode.ENERGY:
+    forced_aligner: backends.ForcedAlignerLike | None = None,
+) -> list[schemas.TranscriptSegment]:
+    """Align words via `ENERGY` (RMS), `FORCED` (Wav2Vec2, sample-first), or `NONE`."""
+    if mode == schemas.AlignmentMode.ENERGY:
         return refine_word_timestamps(segments, samples, sample_rate)
-    if alignment == AlignmentMode.FORCED:
+    if mode == schemas.AlignmentMode.FORCED:
         aligner = forced_aligner if forced_aligner is not None else Wav2Vec2ForcedAligner()
         if isinstance(aligner, SampleForcedAlignerLike):
             return aligner.align_samples(segments, samples, sample_rate)
@@ -83,90 +72,98 @@ def recognize_acoustic_ipa(
     samples: npt.NDArray[np.float32],
     sample_rate: int,
     audio_path: Path,
-) -> list[IpaToken]:
-    """Run acoustic IPA recognition on pre-decoded samples when supported."""
+) -> list[schemas.IpaToken]:
+    """Run acoustic IPA recognition on pre-decoded samples when supported, else `audio_path`."""
     if isinstance(recognizer, SampleAcousticRecognizerLike):
         return recognizer.recognize_samples(samples, sample_rate)
     return recognizer.recognize(audio_path)
 
 
+def _check_acoustic(needed: bool, exc: type[Exception], hint: str) -> None:
+    if needed and not acoustic_ipa.is_acoustic_available():
+        raise exc(hint)
+
+
+def _run_samples(
+    tx: backends.Transcriber,
+    samples: npt.NDArray[np.float32],
+    sr: int,
+    audio_path: Path,
+    language: str | None,
+    mode: schemas.AlignmentMode,
+    forced_aligner: backends.ForcedAlignerLike | None,
+    vad_filter: bool,
+) -> schemas.TranscriptResult:
+    if isinstance(tx, backends.SampleTranscriber):
+        res = tx.transcribe_samples(
+            samples, sr, language=language, audio_path=audio_path, vad_filter=vad_filter
+        )
+    else:
+        res = tx.transcribe(audio_path, language=language)
+    segs = align_transcript(
+        res.segments, samples, sr, audio_path, mode, forced_aligner=forced_aligner
+    )
+    return res.model_copy(update={"segments": segs})
+
+
 def run_batch(
-    transcriber: Transcriber,
+    transcriber: backends.Transcriber,
     audio_path: Path,
     *,
     session_id: str,
     filename: str,
     language: str | None = None,
-    alignment: AlignmentMode = AlignmentMode.ENERGY,
-    forced_aligner: ForcedAlignerLike | None = None,
+    alignment: schemas.AlignmentMode = schemas.AlignmentMode.ENERGY,
+    forced_aligner: backends.ForcedAlignerLike | None = None,
     vad_filter: bool = True,
-) -> TranscribeResponse:
-    """Decode `audio_path` once and produce a waveform- and word-aligned studio response."""
-    samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
-    waveform = extract_waveform_from_samples(samples, sample_rate)
-    if isinstance(transcriber, SampleTranscriber):
-        transcript = transcriber.transcribe_samples(
-            samples, sample_rate, language=language, audio_path=audio_path, vad_filter=vad_filter
-        )
-    else:
-        transcript = transcriber.transcribe(audio_path, language=language)
-    aligned = align_transcript(
-        transcript.segments,
-        samples,
-        sample_rate,
-        audio_path,
-        alignment,
-        forced_aligner=forced_aligner,
+) -> schemas.TranscribeResponse:
+    """Decode `audio_path` once at 16 kHz mono, extract waveform, transcribe, and align."""
+    samples, sr = decode_mono_audio(audio_path, target_sample_rate=WAV2VEC2_SR)
+    waveform = extract_waveform_from_samples(samples, sr)
+    tx_res = _run_samples(
+        transcriber, samples, sr, audio_path, language, alignment, forced_aligner, vad_filter
     )
-    transcript = transcript.model_copy(update={"segments": aligned})
-    return TranscribeResponse(
-        session_id=session_id, filename=filename, transcript=transcript, waveform=waveform
+    return schemas.TranscribeResponse(
+        session_id=session_id, filename=filename, transcript=tx_res, waveform=waveform
     )
 
 
 def transcribe_and_align(
     audio_path: Path,
-    config: TranscriptionConfig | None = None,
+    config: schemas.TranscriptionConfig | None = None,
     *,
     include_ipa: bool = False,
-    ipa_mode: IpaMode = IpaMode.G2P,
-    forced_aligner: ForcedAlignerLike | None = None,
+    ipa_mode: schemas.IpaMode = schemas.IpaMode.G2P,
+    forced_aligner: backends.ForcedAlignerLike | None = None,
     acoustic_recognizer: AcousticRecognizerLike | None = None,
-) -> TranscriptResult:
-    """Decode `audio_path` once, transcribe, align words, and optionally attach IPA tokens."""
-    cfg = config or TranscriptionConfig()
-    samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
-    raw_cfg = cfg.model_copy(update={"alignment": AlignmentMode.NONE})
-    transcriber = create_transcriber(raw_cfg)
-    if isinstance(transcriber, SampleTranscriber):
-        result = transcriber.transcribe_samples(
-            samples,
-            sample_rate,
-            language=cfg.language,
-            audio_path=audio_path,
-            vad_filter=cfg.vad_filter,
-        )
-    else:
-        result = transcriber.transcribe(audio_path, language=cfg.language)
-    aligned = align_transcript(
-        result.segments,
-        samples,
-        sample_rate,
-        audio_path,
-        cfg.alignment,
-        forced_aligner=forced_aligner,
+) -> schemas.TranscriptResult:
+    """Decode once at 16 kHz mono, transcribe, align words, and attach optional IPA tokens."""
+    cfg = config or schemas.TranscriptionConfig()
+    if not backends.is_backend_available(cfg.backend):
+        raise backends.BackendUnavailableError(backends.backend_install_hint(cfg.backend))
+    _check_acoustic(
+        cfg.alignment == schemas.AlignmentMode.FORCED and forced_aligner is None,
+        forced_align.ForcedAlignUnavailableError,
+        forced_align.FORCED_ALIGN_INSTALL_HINT,
     )
-    result = result.model_copy(update={"segments": aligned})
-    if include_ipa:
-        if ipa_mode == IpaMode.ACOUSTIC:
-            rec = (
-                acoustic_recognizer
-                if acoustic_recognizer is not None
-                else AcousticPhonemeRecognizer()
-            )
-            tokens = recognize_acoustic_ipa(rec, samples, sample_rate, audio_path)
-        else:
-            words = [word for segment in result.segments for word in segment.words]
-            tokens = words_to_ipa(words)
-        result = result.model_copy(update={"ipa_tokens": tokens})
-    return result
+    _check_acoustic(
+        include_ipa and ipa_mode == schemas.IpaMode.ACOUSTIC and acoustic_recognizer is None,
+        acoustic_ipa.AcousticUnavailableError,
+        acoustic_ipa.ACOUSTIC_INSTALL_HINT,
+    )
+    samples, sr = decode_mono_audio(audio_path, target_sample_rate=WAV2VEC2_SR)
+    # Keep backend alignment-neutral because alignment runs once below on decoded samples.
+    tx = create_transcriber(cfg.model_copy(update={"alignment": schemas.AlignmentMode.NONE}))
+    res = _run_samples(
+        tx, samples, sr, audio_path, cfg.language, cfg.alignment, forced_aligner, cfg.vad_filter
+    )
+    if not include_ipa:
+        return res
+    if ipa_mode == schemas.IpaMode.ACOUSTIC:
+        rec = (
+            acoustic_recognizer if acoustic_recognizer is not None else AcousticPhonemeRecognizer()
+        )
+        tokens = recognize_acoustic_ipa(rec, samples, sr, audio_path)
+    else:
+        tokens = ipa.words_to_ipa([w for seg in res.segments for w in seg.words])
+    return res.model_copy(update={"ipa_tokens": tokens})

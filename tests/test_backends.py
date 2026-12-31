@@ -16,6 +16,7 @@ from phoneme_toolkit.backends import (
     SampleTranscriber,
     Transcriber,
     WhisperTranscriber,
+    available_backends,
     backend_install_hint,
     create_transcriber,
     is_backend_available,
@@ -124,6 +125,7 @@ def test_backend_availability_explicit_and_import_error(
     monkeypatch.setattr(
         "phoneme_toolkit.backends.openai_whisper.is_openai_whisper_available", lambda: True
     )
+    assert BackendName.OPENAI_WHISPER in available_backends()
 
     def _broken_import(_name: str) -> object:
         raise ImportError("missing transitive dep")
@@ -139,11 +141,7 @@ def test_backend_availability_explicit_and_import_error(
     samples = np.zeros(1600, dtype=np.float32)
     with pytest.raises(ValueError, match="16000 Hz"):
         OpenAIWhisperTranscriber().transcribe_samples(samples, 44100)
-    forced_cfg = TranscriptionConfig(
-        backend=BackendName.OPENAI_WHISPER, alignment=AlignmentMode.FORCED
-    )
-    with pytest.raises(ValueError, match="audio_path is required"):
-        OpenAIWhisperTranscriber(forced_cfg).transcribe_samples(samples, 16000)
+    assert OpenAIWhisperTranscriber(model=_FakeOpenAIModel()).transcribe_samples(samples, 16000)
 
 
 def test_openai_whisper_clamps_inverted_and_nan_bounds(tmp_path: Path) -> None:
