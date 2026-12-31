@@ -71,8 +71,13 @@ export class PlaybackController {
     });
     this.audio.addEventListener("seeked", () => this.onUpdate());
     this.selection.subscribe(() => {
-      if (!this.selection.hasRange()) this._stopAt = null;
-      else if (this._stopAt !== null) this._stopAt = this.selection.end;
+      if (this._stopAt === null) return;
+      const now = this.currentTime();
+      if (!this.selection.hasRange() || now < this.selection.start || now >= this.selection.end) {
+        this._stopAt = null;
+      } else {
+        this._stopAt = this.selection.end;
+      }
     });
   }
 
@@ -81,7 +86,7 @@ export class PlaybackController {
   }
 
   seekAndPlay(timeSec) {
-    if (this.timeline.duration <= 0) return;
+    if (this.timeline.duration <= 0 || !Number.isFinite(timeSec)) return;
     const clamped = Math.max(0, Math.min(this.timeline.duration, timeSec));
     this._stopAt =
       this.selection.hasRange() && clamped >= this.selection.start && clamped < this.selection.end

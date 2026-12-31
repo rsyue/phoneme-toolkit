@@ -1,5 +1,7 @@
+import { fetchIpa, fetchModels, transcribeAudio } from "./api.js";
 import { IpaRequestGuard, renderIpaPanel } from "./ipa_panel.js";
 import { PlaybackController, drawOverlay } from "./player.js";
+import { MicrophoneRecorder } from "./recorder.js";
 import { renderRuler } from "./ruler.js";
 import { SelectionState, attachPointerInteraction } from "./selection.js";
 import { renderTokenTrack } from "./text_panel.js";
@@ -32,10 +34,6 @@ const loopBtn = $("loop-btn");
 const timeline = new TimelineState();
 const selection = new SelectionState();
 const ipaGuard = new IpaRequestGuard();
-let mediaRecorder = null;
-let recordedChunks = [];
-let timerHandle = null;
-let startedAt = 0;
 let currentPeaks = [];
 let currentBucketDurationS = 0;
 let currentWords = [];
@@ -45,10 +43,18 @@ let currentIpa = [];
 const SCROLL_SYNC_EPSILON_PX = 1;
 let syncingScroll = false;
 let isBusy = false;
-let isRequestingMic = false;
+
+const recorder = new MicrophoneRecorder({
+  buttonEl: recordBtn,
+  timerEl: recordTimer,
+  isBusy: () => isBusy,
+  onStateChange: syncUploadControls,
+  onStatus: setStatus,
+  onComplete: submitAudio,
+});
 
 function isUploadLocked() {
-  return isBusy || isRequestingMic || Boolean(mediaRecorder);
+  return isBusy || recorder.isRequesting || recorder.isRecording;
 }
 
 function setStatus(message, isError = false) {
@@ -60,7 +66,7 @@ function setStatus(message, isError = false) {
 function syncUploadControls() {
   const locked = isUploadLocked();
   fileInput.disabled = locked;
-  recordBtn.disabled = (isBusy && !mediaRecorder) || isRequestingMic;
+  recordBtn.disabled = (isBusy && !recorder.isRecording) || recorder.isRequesting;
   backendSelect.disabled = isBusy;
   modelSelect.disabled = isBusy;
   alignSelect.disabled = isBusy;
@@ -77,11 +83,6 @@ function syncSelectionInputs() {
   const active = selection.hasRange();
   selStartInput.value = active ? selection.start.toFixed(3) : "";
   selEndInput.value = active ? selection.end.toFixed(3) : "";
-}
-
-function formatClock(seconds) {
-  const s = Math.max(0, Math.floor(seconds));
-  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
 const player = new PlaybackController(audioEl, timeline, selection, drawTimeline);
@@ -104,7 +105,8 @@ function drawTimeline() {
     drawOverlay(textCanvas, now, selection, timeline);
   }
   if (!$("ipa-panel").classList.contains("is-hidden") && !$("ipa-body").classList.contains("is-collapsed")) {
-    renderIpaPanel(ipaCanvas, currentIpa, timeline, now, selection);
+    renderIpaPanel(ipaCanvas, currentIpa, timeline);
+    drawOverlay(ipaCanvas, now, selection, timeline);
   }
   renderRuler(rulerCanvas, timeline);
   drawOverlay(rulerCanvas, now, selection, timeline);
@@ -140,19 +142,12 @@ async function ensureIpaLoaded() {
   $("ipa-status").textContent = mode === "acoustic" ? "Decoding acoustic phones..." : "Generating IPA...";
   try {
     const body = mode === "acoustic" ? { mode, session_id: currentSessionId } : { mode, words: currentRawWords };
-    const res = await fetch("/api/ipa", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: req.signal,
-    });
-    const payload = await res.json().catch(() => ({}));
+    const payload = await fetchIpa(body, { signal: req.signal });
     if (!ipaGuard.isCurrent(req.id)) return;
     if ($("ipa-panel").classList.contains("is-hidden")) {
       ipaGuard.clearInFlight(req.id);
       return;
     }
-    if (!res.ok) throw new Error(payload.detail || `HTTP ${res.status}`);
     if (!ipaGuard.markLoaded(req.id, key)) return;
     currentIpa = payload.tokens || [];
     $("ipa-status").textContent = "";
@@ -221,9 +216,12 @@ audioEl.addEventListener("pause", drawTimeline);
 document.addEventListener("keydown", (e) => {
   if (timeline.duration <= 0) return;
   const tag = e.target?.tagName;
-  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
-  if (e.code === "Space") { e.preventDefault(); player.togglePlayPause(); }
-  else if (e.code === "Escape") selection.clear();
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || Boolean(e.target?.isContentEditable)) return;
+  if (e.code === "Space") {
+    if (tag === "BUTTON" || tag === "A") return;
+    e.preventDefault();
+    player.togglePlayPause();
+  } else if (e.code === "Escape") selection.clear();
 });
 
 function setPanelCollapsed(bodyId, btn, collapsed) {
@@ -233,18 +231,38 @@ function setPanelCollapsed(bodyId, btn, collapsed) {
   drawTimeline();
 }
 
+function setOptionalOptionState(selectEl, value, baseLabel, available, fallbackValue) {
+  const option = selectEl.querySelector(`option[value="${value}"]`);
+  if (!option) return;
+  option.disabled = !available;
+  option.textContent = available ? baseLabel : `${baseLabel} (not installed)`;
+  if (!available && selectEl.value === value) selectEl.value = fallbackValue;
+}
+
 async function loadModels() {
   try {
-    const res = await fetch("/api/models");
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+    const data = await fetchModels();
     modelSelect.textContent = "";
     for (const model of data.models) {
       modelSelect.append(new Option(model, model, false, model === data.default_model));
     }
+    const backends = data.backends || ["faster-whisper"];
+    const available = Array.isArray(data.available_backends) ? new Set(data.available_backends) : null;
     backendSelect.textContent = "";
-    for (const backend of data.backends || ["faster-whisper"]) {
-      backendSelect.append(new Option(backend, backend, false, backend === data.default_backend));
+    let firstAvailable = null;
+    for (const backend of backends) {
+      const ok = available === null || available.has(backend);
+      if (ok && firstAvailable === null) firstAvailable = backend;
+      const opt = new Option(ok ? backend : `${backend} (not installed)`, backend, false, ok && backend === data.default_backend);
+      opt.disabled = !ok;
+      backendSelect.append(opt);
+    }
+    if (available && !available.has(backendSelect.value) && firstAvailable !== null) {
+      backendSelect.value = firstAvailable;
+    }
+    if (typeof data.acoustic_available === "boolean") {
+      setOptionalOptionState(alignSelect, "forced", "Forced (Wav2Vec2)", data.acoustic_available, "energy");
+      setOptionalOptionState($("ipa-mode-select"), "acoustic", "Acoustic Phones", data.acoustic_available, "g2p");
     }
   } catch (err) {
     setStatus(`Failed to load model list: ${err.message}`, true);
@@ -282,96 +300,13 @@ async function submitAudio(blob, filename) {
   setBusy(true);
   setStatus(`Transcribing ${filename} with ${modelSelect.value || "base"}...`);
   try {
-    const res = await fetch("/api/transcribe", { method: "POST", body: form });
-    const payload = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(payload.detail || `HTTP ${res.status}`);
+    const payload = await transcribeAudio(form);
     renderResult(payload);
     setStatus(`Done — ${payload.waveform.duration.toFixed(2)}s transcribed.`);
   } catch (err) {
     setStatus(`Transcription failed: ${err.message}`, true);
   } finally {
     setBusy(false);
-  }
-}
-
-function resetRecording(recorder, stream) {
-  if (mediaRecorder !== recorder) return null;
-  const chunks = recordedChunks;
-  recordedChunks = [];
-  mediaRecorder = null;
-  stream.getTracks().forEach((t) => t.stop());
-  clearInterval(timerHandle);
-  timerHandle = null;
-  recordTimer.hidden = true;
-  recordBtn.textContent = "Record";
-  recordBtn.classList.remove("recording");
-  syncUploadControls();
-  return chunks;
-}
-
-async function toggleRecording() {
-  if (mediaRecorder) {
-    if (mediaRecorder.state !== "inactive") mediaRecorder.stop();
-    return;
-  }
-  if (isBusy || isRequestingMic) return;
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-    setStatus("Microphone recording is not supported in this browser.", true);
-    return;
-  }
-  isRequestingMic = true;
-  syncUploadControls();
-  let stream = null;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  } catch (err) {
-    isRequestingMic = false;
-    syncUploadControls();
-    setStatus(`Microphone access denied: ${err.message}`, true);
-    return;
-  }
-  if (isBusy) {
-    stream.getTracks().forEach((t) => t.stop());
-    isRequestingMic = false;
-    syncUploadControls();
-    return;
-  }
-  try {
-    recordedChunks = [];
-    const recorder = new MediaRecorder(stream);
-    mediaRecorder = recorder;
-    recorder.addEventListener("dataavailable", (e) => { if (e.data.size > 0) recordedChunks.push(e.data); });
-    recorder.addEventListener("error", (e) => {
-      if (!resetRecording(recorder, stream)) return;
-      const msg = e.error?.message || "Unexpected microphone recorder error.";
-      setStatus(`Recording failed: ${msg}`, true);
-    });
-    recorder.addEventListener("stop", () => {
-      const chunks = resetRecording(recorder, stream);
-      if (chunks === null) return;
-      const mime = recorder.mimeType || "audio/webm";
-      const ext = mime.includes("ogg") ? "ogg" : mime.includes("mp4") ? "m4a" : "webm";
-      const blob = new Blob(chunks, { type: mime });
-      if (isBusy) return;
-      if (blob.size > 0) submitAudio(blob, `recording.${ext}`);
-      else setStatus("Recording was empty.", true);
-    });
-    recorder.start();
-    startedAt = Date.now();
-    recordTimer.textContent = "00:00";
-    recordTimer.hidden = false;
-    timerHandle = setInterval(() => { recordTimer.textContent = formatClock((Date.now() - startedAt) / 1000); }, 250);
-    recordBtn.textContent = "Stop";
-    recordBtn.classList.add("recording");
-    setStatus("Recording from microphone. Click Stop to transcribe.");
-  } catch (err) {
-    stream.getTracks().forEach((t) => t.stop());
-    mediaRecorder = null;
-    recordedChunks = [];
-    setStatus(`Failed to start recorder: ${err.message}`, true);
-  } finally {
-    isRequestingMic = false;
-    syncUploadControls();
   }
 }
 
@@ -419,7 +354,7 @@ fileInput.addEventListener("change", () => {
   if (file && !isUploadLocked()) submitAudio(file, file.name);
   fileInput.value = "";
 });
-recordBtn.addEventListener("click", toggleRecording);
+recordBtn.addEventListener("click", () => recorder.toggle());
 for (const ev of ["dragenter", "dragover"]) {
   dropZone.addEventListener(ev, (e) => {
     e.preventDefault();
