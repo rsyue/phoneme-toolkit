@@ -20,15 +20,13 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
-from phoneme_toolkit.acoustic_ipa import (
-    AcousticPhonemeRecognizer,
-    AcousticUnavailableError,
-    is_acoustic_available,
-)
+from phoneme_toolkit import acoustic_ipa
+from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, AcousticUnavailableError
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio, extract_waveform_from_samples
 from phoneme_toolkit.backends import (
     BackendUnavailableError,
+    ForcedAlignerLike,
     SampleTranscriber,
     available_backends,
     backend_install_hint,
@@ -52,7 +50,6 @@ from phoneme_toolkit.schemas import (
     TranscribeResponse,
     TranscriptionConfig,
     TranscriptResult,
-    TranscriptSegment,
     WhisperModelSize,
 )
 
@@ -151,14 +148,6 @@ class AcousticRecognizerLike(Protocol):
     """Minimal interface expected from acoustic phoneme recognizers."""
 
     def recognize(self, audio_path: Path) -> list[IpaToken]: ...
-
-
-class ForcedAlignerLike(Protocol):
-    """Minimal interface expected from forced word aligners."""
-
-    def align(
-        self, segments: list[TranscriptSegment], audio_path: Path
-    ) -> list[TranscriptSegment]: ...
 
 
 TranscriberFactory = Callable[[TranscriptionConfig], TranscriberLike]
@@ -338,12 +327,17 @@ def _run_batch(
     language: str | None,
     alignment: AlignmentMode = AlignmentMode.ENERGY,
     forced_aligner: ForcedAlignerLike | None = None,
+    vad_filter: bool = True,
 ) -> TranscribeResponse:
     samples, sample_rate = decode_mono_audio(session.path, target_sample_rate=16000)
     waveform = extract_waveform_from_samples(samples, sample_rate)
     if isinstance(transcriber, SampleTranscriber):
         transcript = transcriber.transcribe_samples(
-            samples, sample_rate, language=language, audio_path=session.path
+            samples,
+            sample_rate,
+            language=language,
+            audio_path=session.path,
+            vad_filter=vad_filter,
         )
     else:
         transcript = transcriber.transcribe(session.path, language=language)
@@ -388,7 +382,11 @@ def _resolve_ipa(
 def _check_forced_available(
     alignment: AlignmentMode, forced_aligner: ForcedAlignerLike | None
 ) -> None:
-    if alignment == AlignmentMode.FORCED and forced_aligner is None and not is_acoustic_available():
+    if (
+        alignment == AlignmentMode.FORCED
+        and forced_aligner is None
+        and not acoustic_ipa.is_acoustic_available()
+    ):
         raise HTTPException(status_code=501, detail=FORCED_ALIGN_INSTALL_HINT)
 
 
@@ -429,7 +427,7 @@ def _register_routes(
         return ModelsResponse(
             models=list(WhisperModelSize),
             available_backends=await run_in_threadpool(available_backends),
-            acoustic_available=is_acoustic_available(),
+            acoustic_available=acoustic_ipa.is_acoustic_available(),
         )
 
     @app.post("/api/transcribe", response_model=TranscribeResponse)
@@ -440,21 +438,30 @@ def _register_routes(
         language: Annotated[str | None, Form()] = None,
         backend: Annotated[BackendName, Form()] = BackendName.FASTER_WHISPER,
         alignment: Annotated[AlignmentMode, Form()] = AlignmentMode.ENERGY,
+        vad_filter: Annotated[bool, Form()] = True,
     ) -> TranscribeResponse:
         await run_in_threadpool(_check_backend_available, backend, check_backend_availability)
         _check_forced_available(alignment, forced_aligner)
         _reject_oversized_content_length(request, max_upload_bytes)
         normalized_lang = (language or "").strip() or None
         session = await _stream_upload_to_store(audio, store, max_upload_bytes)
-        # Keep cached transcribers alignment-neutral so switching alignment mode reuses Whisper weights.
+        # Keep cached transcribers alignment- and VAD-neutral so weights are reused across modes.
         config = TranscriptionConfig(
-            model_size=model_size, backend=backend, alignment=AlignmentMode.NONE
+            model_size=model_size,
+            backend=backend,
+            alignment=AlignmentMode.NONE,
         )
         succeeded = False
         try:
             transcriber = await run_in_threadpool(get_transcriber, config)
             result = await run_in_threadpool(
-                _run_batch, transcriber, session, normalized_lang, alignment, forced_aligner
+                _run_batch,
+                transcriber,
+                session,
+                normalized_lang,
+                alignment,
+                forced_aligner,
+                vad_filter,
             )
             succeeded = True
             return result
@@ -494,7 +501,7 @@ def create_app(
         raise ValueError(f"max_upload_bytes must be positive, got {max_upload_bytes}")
     factory: TranscriberFactory = transcriber_factory or create_transcriber
     store = AudioSessionStore()
-    cache: dict[tuple[BackendName, WhisperModelSize, str, str, bool], TranscriberLike] = {}
+    cache: dict[tuple[BackendName, WhisperModelSize, str, str], TranscriberLike] = {}
     cache_lock = threading.Lock()
 
     def get_transcriber(config: TranscriptionConfig) -> TranscriberLike:
@@ -503,7 +510,6 @@ def create_app(
             config.model_size,
             config.device,
             config.compute_type,
-            config.vad_filter,
         )
         with cache_lock:
             if key not in cache:
@@ -522,7 +528,7 @@ def create_app(
     resolved_aligner = (
         forced_aligner
         if forced_aligner is not None
-        else (Wav2Vec2ForcedAligner() if is_acoustic_available() else None)
+        else (Wav2Vec2ForcedAligner() if acoustic_ipa.is_acoustic_available() else None)
     )
     _register_routes(
         app,

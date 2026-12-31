@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Protocol
 
 from faster_whisper import WhisperModel
 
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
-from phoneme_toolkit.backends.base import validate_sample_inputs
+from phoneme_toolkit.backends.base import (
+    ForcedAlignerLike,
+    clamp_probability,
+    clamp_time_span,
+    validate_sample_inputs,
+)
 
 if TYPE_CHECKING:
     import numpy as np
@@ -27,20 +33,66 @@ from phoneme_toolkit.schemas import (
 logger = logging.getLogger(__name__)
 
 
-def _convert_segment(raw: Any) -> TranscriptSegment:  # noqa: ANN401 -- untyped faster-whisper segment
-    words = [
-        TranscriptWord(
-            word=str(w.word).strip(),
-            start=max(0.0, float(w.start)),
-            end=max(0.0, float(w.end)),
-            probability=max(0.0, min(1.0, float(w.probability))),
+class _RawWordLike(Protocol):
+    @property
+    def word(self) -> str: ...
+    @property
+    def start(self) -> float: ...
+    @property
+    def end(self) -> float: ...
+    @property
+    def probability(self) -> float: ...
+
+
+class _RawSegmentLike(Protocol):
+    @property
+    def id(self) -> int: ...
+    @property
+    def start(self) -> float: ...
+    @property
+    def end(self) -> float: ...
+    @property
+    def text(self) -> str: ...
+    @property
+    def words(self) -> Iterable[_RawWordLike] | None: ...
+
+
+class _RawInfoLike(Protocol):
+    @property
+    def language(self) -> str: ...
+    @property
+    def language_probability(self) -> float: ...
+
+
+class _FasterWhisperModelLike(Protocol):
+    def transcribe(
+        self,
+        audio: npt.NDArray[np.float32],
+        *,
+        word_timestamps: bool,
+        language: str | None,
+        vad_filter: bool,
+        vad_parameters: dict[str, int] | None,
+    ) -> tuple[Iterable[_RawSegmentLike], _RawInfoLike]: ...
+
+
+def _convert_segment(raw: _RawSegmentLike) -> TranscriptSegment:
+    words: list[TranscriptWord] = []
+    for w in raw.words or ():
+        w_start, w_end = clamp_time_span(w.start, w.end)
+        words.append(
+            TranscriptWord(
+                word=str(w.word).strip(),
+                start=w_start,
+                end=w_end,
+                probability=clamp_probability(w.probability),
+            )
         )
-        for w in (raw.words or ())
-    ]
+    seg_start, seg_end = clamp_time_span(raw.start, raw.end)
     return TranscriptSegment(
         id=int(raw.id),
-        start=max(0.0, float(raw.start)),
-        end=max(0.0, float(raw.end)),
+        start=seg_start,
+        end=seg_end,
         text=str(raw.text).strip(),
         words=words,
     )
@@ -53,14 +105,14 @@ class WhisperTranscriber:
         self,
         config: TranscriptionConfig | None = None,
         *,
-        model: Any | None = None,  # noqa: ANN401 -- untyped faster-whisper model or test double
-        forced_aligner: Wav2Vec2ForcedAligner | None = None,
+        model: _FasterWhisperModelLike | None = None,
+        forced_aligner: ForcedAlignerLike | None = None,
     ) -> None:
         self._config = config or TranscriptionConfig()
         self._model = model
-        self._forced_aligner = forced_aligner
+        self._forced_aligner: ForcedAlignerLike | None = forced_aligner
 
-    def _get_model(self) -> Any:  # noqa: ANN401 -- untyped faster-whisper model instance
+    def _get_model(self) -> _FasterWhisperModelLike:
         if self._model is None:
             logger.info("Loading faster-whisper model %s", self._config.model_size.value)
             self._model = WhisperModel(
@@ -77,16 +129,18 @@ class WhisperTranscriber:
         *,
         language: str | None = None,
         audio_path: Path | None = None,
+        vad_filter: bool | None = None,
     ) -> TranscriptResult:
         """Transcribe pre-decoded 16 kHz mono samples; pass `audio_path` when `alignment='forced'`."""
         validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
         selected_language = self._config.language if language is None else language
+        use_vad = self._config.vad_filter if vad_filter is None else vad_filter
         raw_segments, info = self._get_model().transcribe(
             samples,
             word_timestamps=True,
             language=selected_language,
-            vad_filter=self._config.vad_filter,
-            vad_parameters={"min_silence_duration_ms": 250} if self._config.vad_filter else None,
+            vad_filter=use_vad,
+            vad_parameters={"min_silence_duration_ms": 250} if use_vad else None,
         )
         segments = [_convert_segment(seg) for seg in raw_segments]
         if self._config.alignment == AlignmentMode.ENERGY:
@@ -99,7 +153,7 @@ class WhisperTranscriber:
         return TranscriptResult(
             text=" ".join(seg.text for seg in segments if seg.text),
             language=str(info.language),
-            language_probability=max(0.0, min(1.0, float(info.language_probability))),
+            language_probability=clamp_probability(info.language_probability),
             duration=float(samples.size / sample_rate),
             model_size=self._config.model_size,
             segments=segments,

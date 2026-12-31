@@ -11,8 +11,15 @@ import pytest
 from fastapi import Request, Response
 from fastapi.testclient import TestClient
 
+from phoneme_toolkit import cli
 from phoneme_toolkit.ipa import words_to_ipa
-from phoneme_toolkit.schemas import IpaToken, TranscriptWord
+from phoneme_toolkit.schemas import (
+    IpaToken,
+    TranscriptResult,
+    TranscriptSegment,
+    TranscriptWord,
+    WhisperModelSize,
+)
 from phoneme_toolkit.server import create_app
 
 
@@ -114,3 +121,38 @@ def test_ipa_request_guard_ignores_stale_and_duplicate_requests() -> None:
         [node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False
     )
     assert res.returncode == 0, res.stderr
+
+
+def test_transcript_result_ipa_tokens_and_cli_ipa_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    word = TranscriptWord(word="hello", start=0.0, end=0.4, probability=0.95)
+    seg = TranscriptSegment(id=0, start=0.0, end=0.4, text="hello", words=[word])
+    sample_result = TranscriptResult(
+        text="hello",
+        language="en",
+        language_probability=0.99,
+        duration=0.4,
+        model_size=WhisperModelSize.TINY,
+        segments=[seg],
+    )
+    tok = IpaToken(text="hello", ipa="həˈɫoʊ", start=0.0, end=0.4)
+    assert sample_result.ipa_tokens is None
+    with_ipa = TranscriptResult(
+        text="hello",
+        language="en",
+        language_probability=0.99,
+        duration=0.4,
+        model_size=WhisperModelSize.TINY,
+        segments=[seg],
+        ipa_tokens=[tok],
+    )
+    assert with_ipa.ipa_tokens == [tok]
+
+    monkeypatch.setattr("phoneme_toolkit.cli.transcribe_audio", lambda *_a, **_k: sample_result)
+    cli.main(["transcribe", str(tmp_path / "sample.wav"), "--ipa"])
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload["ipa_tokens"]) == 1
+    assert payload["ipa_tokens"][0]["text"] == "hello"
+    assert payload["ipa_tokens"][0]["start"] == 0.0 and payload["ipa_tokens"][0]["end"] == 0.4
+    assert payload["ipa_tokens"][0]["ipa"]

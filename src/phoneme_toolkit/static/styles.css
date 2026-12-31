@@ -18,7 +18,7 @@ h1 { margin: 0; font-size: 1.35rem; }
 .subtitle, .field, .status, .result-meta, .word-chip small { color: var(--muted); }
 .subtitle { font-size: 0.9rem; }
 .controls, .upload-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.upload-actions { justify-content: center; }
+.upload-actions { position: relative; justify-content: center; }
 .field { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; }
 .field select, .field input {
   background: var(--surface); color: var(--text); border: 1px solid var(--border);
@@ -38,6 +38,17 @@ h1 { margin: 0; font-size: 1.35rem; }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn-record.recording { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.upload-actions:has(#file-input:focus-visible) label[for="file-input"] {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.upload-actions:has(#file-input:disabled) label[for="file-input"] {
+  opacity: 0.5; cursor: not-allowed;
+}
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0;
+}
 .timer { font-variant-numeric: tabular-nums; color: #ff8c8f; font-weight: 600; }
 .status { margin: 0; font-size: 0.9rem; }
 .status.error { color: #ff8c8f; }

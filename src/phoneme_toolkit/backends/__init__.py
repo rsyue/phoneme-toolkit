@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from phoneme_toolkit.backends.base import (
     BackendUnavailableError,
+    ForcedAlignerLike,
     SampleTranscriber,
     Transcriber,
 )
@@ -52,6 +53,7 @@ def create_transcriber(config: TranscriptionConfig | None = None) -> Transcriber
 __all__ = [
     "BackendName",
     "BackendUnavailableError",
+    "ForcedAlignerLike",
     "OpenAIWhisperTranscriber",
     "SampleTranscriber",
     "Transcriber",

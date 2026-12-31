@@ -7,11 +7,17 @@ import importlib.util
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
-from phoneme_toolkit.backends.base import BackendUnavailableError, validate_sample_inputs
+from phoneme_toolkit.backends.base import (
+    BackendUnavailableError,
+    ForcedAlignerLike,
+    clamp_probability,
+    clamp_time_span,
+    validate_sample_inputs,
+)
 
 if TYPE_CHECKING:
     import numpy as np
@@ -43,22 +49,35 @@ def is_openai_whisper_available() -> bool:
 
 
 def _convert_dict_segment(raw: Mapping[str, Any]) -> TranscriptSegment:
-    words = [
-        TranscriptWord(
-            word=str(item.get("word", "")).strip(),
-            start=max(0.0, float(item.get("start", 0.0))),
-            end=max(0.0, float(item.get("end", 0.0))),
-            probability=max(0.0, min(1.0, float(item.get("probability", 1.0)))),
+    words: list[TranscriptWord] = []
+    for item in raw.get("words") or ():
+        w_start, w_end = clamp_time_span(item.get("start", 0.0), item.get("end", 0.0))
+        words.append(
+            TranscriptWord(
+                word=str(item.get("word", "")).strip(),
+                start=w_start,
+                end=w_end,
+                probability=clamp_probability(item.get("probability", 1.0)),
+            )
         )
-        for item in raw.get("words") or ()
-    ]
+    seg_start, seg_end = clamp_time_span(raw.get("start", 0.0), raw.get("end", 0.0))
     return TranscriptSegment(
         id=int(raw.get("id", 0)),
-        start=max(0.0, float(raw.get("start", 0.0))),
-        end=max(0.0, float(raw.get("end", 0.0))),
+        start=seg_start,
+        end=seg_end,
         text=str(raw.get("text", "")).strip(),
         words=words,
     )
+
+
+class _OpenAIWhisperModelLike(Protocol):
+    def transcribe(
+        self,
+        audio: npt.NDArray[np.float32],
+        *,
+        word_timestamps: bool,
+        language: str | None,
+    ) -> Mapping[str, Any]: ...
 
 
 class OpenAIWhisperTranscriber:
@@ -68,14 +87,14 @@ class OpenAIWhisperTranscriber:
         self,
         config: TranscriptionConfig | None = None,
         *,
-        model: Any | None = None,  # noqa: ANN401 -- optional whisper model or test double
-        forced_aligner: Wav2Vec2ForcedAligner | None = None,
+        model: _OpenAIWhisperModelLike | None = None,
+        forced_aligner: ForcedAlignerLike | None = None,
     ) -> None:
         self._config = config or TranscriptionConfig()
         self._model = model
-        self._forced_aligner = forced_aligner
+        self._forced_aligner: ForcedAlignerLike | None = forced_aligner
 
-    def _get_model(self) -> Any:  # noqa: ANN401 -- optional whisper model instance
+    def _get_model(self) -> _OpenAIWhisperModelLike:
         if self._model is None:
             if not is_openai_whisper_available():
                 raise BackendUnavailableError(OPENAI_WHISPER_INSTALL_HINT)
@@ -96,11 +115,13 @@ class OpenAIWhisperTranscriber:
         *,
         language: str | None = None,
         audio_path: Path | None = None,
+        vad_filter: bool | None = None,
     ) -> TranscriptResult:
         """Transcribe pre-decoded 16 kHz mono samples; pass `audio_path` when `alignment='forced'`."""
         validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
         model = self._get_model()
-        if self._config.vad_filter:
+        use_vad = self._config.vad_filter if vad_filter is None else vad_filter
+        if use_vad:
             logger.warning(
                 "vad_filter=True is ignored by the openai-whisper backend (alignment=%s).",
                 self._config.alignment.value,

@@ -4,6 +4,7 @@ import io
 import wave
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import numpy.typing as npt
@@ -122,11 +123,12 @@ def test_upload_validation_sanitization_and_store_cleanup() -> None:
         res = client.post(
             "/api/transcribe",
             files={"audio": ("../../clip.wav", _make_wav_bytes(), "audio/wav")},
-            data={"model_size": "tiny", "language": "   "},
+            data={"model_size": "tiny", "language": "   ", "vad_filter": "false"},
         )
         assert res.status_code == 200
         assert res.json()["filename"] == "clip.wav"
         assert seen[-1].called and seen[-1].last_language is None
+        assert len(seen) == 1
 
 
 def _make_captured_store(mp: pytest.MonkeyPatch) -> list[AudioSessionStore]:
@@ -243,6 +245,7 @@ def test_run_batch_decodes_audio_once_with_sample_transcriber(
     class _FakeWhisperModel:
         def __init__(self) -> None:
             self.received_dtype: str | None = None
+            self.vad_calls: list[tuple[bool, dict[str, int] | None]] = []
 
         def transcribe(
             self,
@@ -252,9 +255,10 @@ def test_run_batch_decodes_audio_once_with_sample_transcriber(
             language: str | None,
             vad_filter: bool,
             vad_parameters: dict[str, int] | None,
-        ) -> tuple[list[object], _Info]:
+        ) -> tuple[list[SimpleNamespace], _Info]:
             assert word_timestamps and audio.ndim == 1
             self.received_dtype = str(audio.dtype)
+            self.vad_calls.append((vad_filter, vad_parameters))
             return [], _Info()
 
     server_calls: list[Path] = []
@@ -278,15 +282,21 @@ def test_run_batch_decodes_audio_once_with_sample_transcriber(
         "phoneme_toolkit.backends.faster_whisper.decode_mono_audio", _spy_backend_decode
     )
 
+    created: list[WhisperTranscriber] = []
+
     def _factory(config: TranscriptionConfig) -> WhisperTranscriber:
-        return WhisperTranscriber(config, model=fake_model)
+        tx = WhisperTranscriber(config, model=fake_model)
+        created.append(tx)
+        return tx
 
     with TestClient(create_app(transcriber_factory=_factory)) as client:
-        res = client.post(
-            "/api/transcribe",
-            files={"audio": ("once.wav", _make_wav_bytes(), "audio/wav")},
-            data={"model_size": "tiny"},
-        )
-        assert res.status_code == 200
-    assert len(server_calls) == 1 and backend_calls == []
+        for vad_flag in ("true", "false"):
+            res = client.post(
+                "/api/transcribe",
+                files={"audio": ("once.wav", _make_wav_bytes(), "audio/wav")},
+                data={"model_size": "tiny", "vad_filter": vad_flag},
+            )
+            assert res.status_code == 200
+    assert len(created) == 1 and len(server_calls) == 2 and backend_calls == []
     assert fake_model.received_dtype == "float32"
+    assert fake_model.vad_calls == [(True, {"min_silence_duration_ms": 250}), (False, None)]

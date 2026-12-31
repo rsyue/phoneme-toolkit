@@ -42,7 +42,14 @@ let currentWords = [];
 let currentRawWords = [];
 let currentSessionId = null;
 let currentIpa = [];
+const SCROLL_SYNC_EPSILON_PX = 1;
 let syncingScroll = false;
+let isBusy = false;
+let isRequestingMic = false;
+
+function isUploadLocked() {
+  return isBusy || isRequestingMic || Boolean(mediaRecorder);
+}
 
 function setStatus(message, isError = false) {
   const bar = $("status-bar");
@@ -50,12 +57,26 @@ function setStatus(message, isError = false) {
   bar.classList.toggle("error", isError);
 }
 
+function syncUploadControls() {
+  const locked = isUploadLocked();
+  fileInput.disabled = locked;
+  recordBtn.disabled = (isBusy && !mediaRecorder) || isRequestingMic;
+  backendSelect.disabled = isBusy;
+  modelSelect.disabled = isBusy;
+  alignSelect.disabled = isBusy;
+  $("language-input").disabled = isBusy;
+  if (locked) dropZone.classList.remove("drag-over");
+}
+
 function setBusy(busy) {
-  fileInput.disabled = busy;
-  recordBtn.disabled = busy && !mediaRecorder;
-  backendSelect.disabled = busy;
-  modelSelect.disabled = busy;
-  alignSelect.disabled = busy;
+  isBusy = busy;
+  syncUploadControls();
+}
+
+function syncSelectionInputs() {
+  const active = selection.hasRange();
+  selStartInput.value = active ? selection.start.toFixed(3) : "";
+  selEndInput.value = active ? selection.end.toFixed(3) : "";
 }
 
 function formatClock(seconds) {
@@ -74,11 +95,11 @@ function drawTimeline() {
   scrollEl.scrollLeft = timeline.scrollLeft;
   syncingScroll = false;
   const now = player.currentTime();
-  if (!$("waveform-body").classList.contains("is-collapsed")) {
+  if (!$("waveform-panel").classList.contains("is-hidden") && !$("waveform-body").classList.contains("is-collapsed")) {
     renderWaveform(waveformCanvas, currentPeaks, timeline, currentBucketDurationS);
     drawOverlay(waveformCanvas, now, selection, timeline);
   }
-  if (!$("text-body").classList.contains("is-collapsed")) {
+  if (!$("text-panel").classList.contains("is-hidden") && !$("text-body").classList.contains("is-collapsed")) {
     renderTokenTrack(textCanvas, currentWords, timeline);
     drawOverlay(textCanvas, now, selection, timeline);
   }
@@ -170,9 +191,23 @@ $("toggle-ipa-btn").addEventListener("click", async () => {
 });
 
 function applySelectionInputs() {
-  const a = Number.parseFloat(selStartInput.value);
-  const b = Number.parseFloat(selEndInput.value);
-  if (Number.isFinite(a) && Number.isFinite(b) && b > a) selection.setRange(a, b, timeline.duration);
+  const rawStart = selStartInput.value.trim();
+  const rawEnd = selEndInput.value.trim();
+  if (!rawStart && !rawEnd) {
+    selection.clear();
+    return;
+  }
+  const start = Number.parseFloat(rawStart);
+  const end = Number.parseFloat(rawEnd);
+  if ((!rawStart && Number.isFinite(end) && end >= 0) || (!rawEnd && Number.isFinite(start) && start >= 0)) {
+    if (!selection.hasRange()) return;
+    syncSelectionInputs();
+    return;
+  }
+  if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start) {
+    selection.setRange(start, end, timeline.duration);
+  }
+  syncSelectionInputs();
 }
 
 selStartInput.addEventListener("change", applySelectionInputs);
@@ -259,29 +294,65 @@ async function submitAudio(blob, filename) {
   }
 }
 
+function resetRecording(recorder, stream) {
+  if (mediaRecorder !== recorder) return null;
+  const chunks = recordedChunks;
+  recordedChunks = [];
+  mediaRecorder = null;
+  stream.getTracks().forEach((t) => t.stop());
+  clearInterval(timerHandle);
+  timerHandle = null;
+  recordTimer.hidden = true;
+  recordBtn.textContent = "Record";
+  recordBtn.classList.remove("recording");
+  syncUploadControls();
+  return chunks;
+}
+
 async function toggleRecording() {
-  if (mediaRecorder) { mediaRecorder.stop(); return; }
-  if (!navigator.mediaDevices?.getUserMedia) {
+  if (mediaRecorder) {
+    if (mediaRecorder.state !== "inactive") mediaRecorder.stop();
+    return;
+  }
+  if (isBusy || isRequestingMic) return;
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     setStatus("Microphone recording is not supported in this browser.", true);
     return;
   }
+  isRequestingMic = true;
+  syncUploadControls();
+  let stream = null;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    isRequestingMic = false;
+    syncUploadControls();
+    setStatus(`Microphone access denied: ${err.message}`, true);
+    return;
+  }
+  if (isBusy) {
+    stream.getTracks().forEach((t) => t.stop());
+    isRequestingMic = false;
+    syncUploadControls();
+    return;
+  }
+  try {
     recordedChunks = [];
     const recorder = new MediaRecorder(stream);
     mediaRecorder = recorder;
     recorder.addEventListener("dataavailable", (e) => { if (e.data.size > 0) recordedChunks.push(e.data); });
+    recorder.addEventListener("error", (e) => {
+      if (!resetRecording(recorder, stream)) return;
+      const msg = e.error?.message || "Unexpected microphone recorder error.";
+      setStatus(`Recording failed: ${msg}`, true);
+    });
     recorder.addEventListener("stop", () => {
-      stream.getTracks().forEach((t) => t.stop());
-      clearInterval(timerHandle);
-      timerHandle = null;
-      recordTimer.hidden = true;
-      recordBtn.textContent = "Record";
-      recordBtn.classList.remove("recording");
+      const chunks = resetRecording(recorder, stream);
+      if (chunks === null) return;
       const mime = recorder.mimeType || "audio/webm";
       const ext = mime.includes("ogg") ? "ogg" : mime.includes("mp4") ? "m4a" : "webm";
-      const blob = new Blob(recordedChunks, { type: mime });
-      mediaRecorder = null;
+      const blob = new Blob(chunks, { type: mime });
+      if (isBusy) return;
       if (blob.size > 0) submitAudio(blob, `recording.${ext}`);
       else setStatus("Recording was empty.", true);
     });
@@ -294,14 +365,25 @@ async function toggleRecording() {
     recordBtn.classList.add("recording");
     setStatus("Recording from microphone. Click Stop to transcribe.");
   } catch (err) {
-    setStatus(`Microphone access denied: ${err.message}`, true);
+    stream.getTracks().forEach((t) => t.stop());
+    mediaRecorder = null;
+    recordedChunks = [];
+    setStatus(`Failed to start recorder: ${err.message}`, true);
+  } finally {
+    isRequestingMic = false;
+    syncUploadControls();
   }
 }
 
 $("zoom-in-btn").addEventListener("click", () => timeline.zoomAround(1.5));
 $("zoom-out-btn").addEventListener("click", () => timeline.zoomAround(1 / 1.5));
 $("zoom-fit-btn").addEventListener("click", () => timeline.fitToWidth(workspace.clientWidth));
-scrollEl.addEventListener("scroll", () => { if (!syncingScroll) timeline.setScroll(scrollEl.scrollLeft); });
+scrollEl.addEventListener("scroll", () => {
+  // Ignore subpixel rounding drift to avoid scroll-sync feedback loops.
+  if (!syncingScroll && Math.abs(scrollEl.scrollLeft - timeline.scrollLeft) >= SCROLL_SYNC_EPSILON_PX) {
+    timeline.setScroll(scrollEl.scrollLeft);
+  }
+});
 workspace.addEventListener("wheel", (e) => {
   if (timeline.duration <= 0) return;
   if (e.ctrlKey || e.metaKey) {
@@ -324,6 +406,7 @@ for (const btn of document.querySelectorAll("[data-panel]")) {
     const panel = $(btn.dataset.panel);
     const hidden = panel.classList.toggle("is-hidden");
     btn.classList.toggle("is-active", !hidden);
+    btn.setAttribute("aria-pressed", String(!hidden));
     drawTimeline();
   });
 }
@@ -333,17 +416,21 @@ new ResizeObserver(() => {
 
 fileInput.addEventListener("change", () => {
   const file = fileInput.files?.[0];
-  if (file) submitAudio(file, file.name);
+  if (file && !isUploadLocked()) submitAudio(file, file.name);
   fileInput.value = "";
 });
 recordBtn.addEventListener("click", toggleRecording);
 for (const ev of ["dragenter", "dragover"]) {
-  dropZone.addEventListener(ev, (e) => { e.preventDefault(); dropZone.classList.add("drag-over"); });
+  dropZone.addEventListener(ev, (e) => {
+    e.preventDefault();
+    if (!isUploadLocked()) dropZone.classList.add("drag-over");
+  });
 }
 for (const ev of ["dragleave", "drop"]) {
   dropZone.addEventListener(ev, (e) => { e.preventDefault(); dropZone.classList.remove("drag-over"); });
 }
 dropZone.addEventListener("drop", (e) => {
+  if (isUploadLocked()) return;
   const file = e.dataTransfer?.files?.[0];
   if (file) submitAudio(file, file.name);
 });

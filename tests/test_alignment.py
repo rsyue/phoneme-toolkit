@@ -1,13 +1,25 @@
 """Accuracy tests for RMS energy word-boundary alignment and duration-scaled waveforms."""
 
+import wave
 from fractions import Fraction
+from pathlib import Path
 
 import numpy as np
 import numpy.typing as npt
 import pytest
 
-from phoneme_toolkit.alignment import AlignmentParams, refine_word_timestamps
-from phoneme_toolkit.audio import _leading_trim_samples, extract_waveform_from_samples
+from phoneme_toolkit.alignment import (
+    AlignmentParams,
+    clamp_round_pair,
+    compute_activity_mask,
+    compute_rms_envelope,
+    refine_word_timestamps,
+)
+from phoneme_toolkit.audio import (
+    _leading_trim_samples,
+    decode_mono_audio,
+    extract_waveform_from_samples,
+)
 from phoneme_toolkit.schemas import TranscriptSegment, TranscriptWord
 
 
@@ -84,3 +96,73 @@ def test_waveform_scaling_and_priming_trim_edge_cases() -> None:
         extract_waveform_from_samples(tiny, 16000, max_buckets=0)
     with pytest.raises(ValueError, match="pad_s"):
         AlignmentParams(pad_s=-0.01)
+
+
+def test_alignment_hardening_midpoint_sparse_tail_and_nonfinite() -> None:
+    # Over-long word.end past duration must not crush the subsequent word.
+    samples = _burst_signal([(0.30, 0.50), (0.70, 0.90)], duration_s=1.0)
+    seg = TranscriptSegment(
+        id=1,
+        start=0.25,
+        end=5.0,
+        text="one two",
+        words=[
+            TranscriptWord(word="one", start=0.25, end=5.0, probability=0.9),
+            TranscriptWord(word="two", start=0.68, end=0.95, probability=0.9),
+        ],
+    )
+    out = refine_word_timestamps([seg], samples, 16000)[0].words
+    assert out[0].end <= out[1].start and out[1].end <= 1.0
+    assert clamp_round_pair(float("nan"), float("inf"), 0.1, 0.9) == (0.1, 0.9)
+    assert clamp_round_pair(1e308, 1e308, 0.0, 1.0) == (1.0, 1.0)
+
+    # Sparse clip (<2% active frames) falls back from p98 to rms.max(), even with quiet room tone.
+    sparse = _burst_signal([(5.0, 5.05)], duration_s=10.0) + np.float32(1e-4)
+    rms, _ = compute_rms_envelope(sparse, 16000)
+    mask = compute_activity_mask(rms, AlignmentParams())
+    assert bool(mask.any()) and not bool(mask.all())
+
+    # Exact-fit overlapping frames emit no extra tail frame; trailing tail samples emit one.
+    rms_exact, _ = compute_rms_envelope(
+        np.ones(240, dtype=np.float32), 16000, frame_ms=10.0, hop_ms=5.0
+    )
+    assert rms_exact.size == 2
+    odd = np.ones(160 + 20, dtype=np.float32)
+    rms_odd, _ = compute_rms_envelope(odd, 16000, frame_ms=10.0, hop_ms=5.0)
+    assert rms_odd.size == 2 and float(rms_odd[-1]) == pytest.approx(1.0)
+
+    with pytest.raises(ValueError, match="hop_ms"):
+        compute_rms_envelope(odd, 16000, frame_ms=10.0, hop_ms=20.0)
+    with pytest.raises(ValueError, match="finite"):
+        compute_rms_envelope(np.array([0.0, float("nan")], dtype=np.float32), 16000)
+
+
+def test_rounding_boundary_max_buckets_and_over_trim(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Burst right up to duration_s=1.0000625 never rounds past the clip boundary.
+    samples = _burst_signal([(0.60, 1.0000625)], duration_s=1.0000625)
+    seg = TranscriptSegment(
+        id=0,
+        start=0.65,
+        end=1.0,
+        text="end",
+        words=[TranscriptWord(word="end", start=0.65, end=1.0, probability=0.9)],
+    )
+    out = refine_word_timestamps([seg], samples, 16000)[0].words[0]
+    assert 0.0 <= out.start <= out.end <= 1.0000625
+
+    # max_buckets=100 drops the 200-bucket floor to 1 so 0.1 s uses 10 (10 ms) buckets.
+    short_wf = extract_waveform_from_samples(
+        np.ones(1600, dtype=np.float32), 16000, max_buckets=100
+    )
+    assert len(short_wf.peaks) == 10
+
+    # Priming offset larger than the decoded sample count raises ValueError instead of empty audio.
+    wav_path = tmp_path / "trim.wav"
+    with wave.open(str(wav_path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\x00\x00" * 160)
+    monkeypatch.setattr("phoneme_toolkit.audio._leading_trim_samples", lambda *_a, **_k: 500)
+    with pytest.raises(ValueError, match="No decodable audio samples"):
+        decode_mono_audio(wav_path)

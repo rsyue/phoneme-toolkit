@@ -52,6 +52,17 @@ export class PlaybackController {
     this.audio.addEventListener("pause", () => this._stopLoop());
     this.audio.addEventListener("ended", () => {
       this._stopLoop();
+      const mediaDur = Number.isFinite(this.audio.duration) ? this.audio.duration : Infinity;
+      const canLoop =
+        this._stopAt !== null &&
+        this.selection.loop &&
+        this.selection.hasRange() &&
+        this.selection.start < mediaDur;
+      if (canLoop) {
+        this.seekAndPlay(this.selection.start);
+        return;
+      }
+      this._stopAt = null;
       this.onUpdate();
     });
     this.audio.addEventListener("emptied", () => {
@@ -117,10 +128,14 @@ export class PlaybackController {
         }
       }
       const x = this.timeline.timeToX(this.currentTime());
+      let scrolled = false;
       if (x > this.timeline.viewportWidth - 24 || x < 0) {
-        this.timeline.setScroll(this.currentTime() * this.timeline.pxPerSec - this.timeline.viewportWidth * 0.25);
+        scrolled = this.timeline.setScroll(
+          this.currentTime() * this.timeline.pxPerSec - this.timeline.viewportWidth * 0.25
+        );
       }
-      this.onUpdate();
+      // setScroll() emits to redraw subscribers when it returns true.
+      if (!scrolled) this.onUpdate();
       if (!this.audio.paused) this._raf = requestAnimationFrame(tick);
       else this._raf = null;
     };
