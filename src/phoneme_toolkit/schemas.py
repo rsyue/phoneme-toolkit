@@ -68,7 +68,7 @@ class _TimeSpanModel(_FrozenModel):
 class TranscriptWord(_TimeSpanModel):
     """Recognized word with start and end timestamps in seconds."""
 
-    word: str = Field(max_length=256)
+    word: str
     probability: float = Field(ge=0.0, le=1.0)
 
 

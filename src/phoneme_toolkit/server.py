@@ -17,6 +17,7 @@ from typing import Annotated, Protocol
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+import anyio
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -126,14 +127,22 @@ def _resolve_media_type(suffix: str, content_type: str | None) -> str:
     return "application/octet-stream"
 
 
+def _validate_positive_int(value: int, name: str) -> int:
+    if isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{name} must be positive, got {value}")
+    return value
+
+
 def _sanitize_filename(filename: str | None) -> tuple[str, str]:
     """Strip directory components (both `/` and `\\`), control chars, and cap length."""
     cleaned = _CONTROL_CHARS_RE.sub("", filename or "")
-    leaf = cleaned.replace("\\", "/").rsplit("/", 1)[-1].strip() or "recording.bin"
+    leaf = cleaned.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not leaf or leaf in {".", ".."}:
+        leaf = "recording.bin"
     raw_suffix = Path(leaf).suffix.lower()
     suffix = raw_suffix if _SAFE_SUFFIX_RE.fullmatch(raw_suffix) else ".bin"
     if len(leaf) > 128:
-        leaf = f"{leaf[: 128 - len(raw_suffix)]}{raw_suffix}"
+        leaf = f"{leaf[: 128 - len(suffix)]}{suffix}"
     return leaf, suffix
 
 
@@ -210,8 +219,8 @@ class AudioSessionStore:
         self._root = Path(self._tmpdir.name)
         self._sessions: OrderedDict[str, AudioSession] = OrderedDict()
         self._total_bytes = 0
-        self._max_sessions = max_sessions
-        self._max_total_bytes = max_total_bytes
+        self._max_sessions = _validate_positive_int(max_sessions, "max_sessions")
+        self._max_total_bytes = _validate_positive_int(max_total_bytes, "max_total_bytes")
         self._lock = threading.Lock()
 
     def reserve_path(self, session_id: str, suffix: str) -> Path:
@@ -227,7 +236,7 @@ class AudioSessionStore:
         content_type: str | None,
         size_bytes: int | None = None,
     ) -> AudioSession:
-        """Register an already-written temp file, evicting oldest entries past configured caps."""
+        """Register an already-written temp file, evicting least recently used entries past caps."""
         byte_count = dest.stat().st_size if size_bytes is None else size_bytes
         session = AudioSession(
             session_id=session_id,
@@ -250,7 +259,10 @@ class AudioSessionStore:
                 self._total_bytes -= dropped.size_bytes
                 evicted.append(dropped.path)
         for path in evicted:
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as err:
+                logger.warning("Failed to remove evicted session file %s: %s", path.name, err)
         return session
 
     def save(self, data: bytes, filename: str, content_type: str | None) -> AudioSession:
@@ -371,17 +383,26 @@ class _FileRangeResponse(Response):
                 return
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         finally:
-            await run_in_threadpool(handle.close)
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(handle.close)
 
 
 def _range_response(session: AudioSession, range_header: str) -> Response:
     return _FileRangeResponse(session.path, range_header, session.media_type)
 
 
+class _SafeFileResponse(FileResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        except (FileNotFoundError, RuntimeError):
+            await Response(status_code=404)(scope, receive, send)
+
+
 def _serve_audio(session: AudioSession, range_header: str | None) -> Response:
     if range_header:
         return _range_response(session, range_header)
-    return FileResponse(
+    return _SafeFileResponse(
         session.path,
         media_type=session.media_type,
         filename=session.filename,
@@ -443,8 +464,17 @@ def _is_cross_origin_post(scope: Scope) -> bool:
     origin = _header_value(scope, b"origin")
     if origin is None:
         return False
-    host = _header_value(scope, b"host") or ""
-    return urlsplit(origin).netloc.lower() != host.lower()
+    host = (_header_value(scope, b"host") or "").strip()
+    if not host:
+        return True
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return True
+    if not parsed.scheme or not parsed.netloc:
+        return True
+    expected_scheme = str(scope.get("scheme", "http")).lower()
+    return (parsed.scheme.lower(), parsed.netloc.lower()) != (expected_scheme, host.lower())
 
 
 def _wrap_security_headers(send: Send) -> Send:
@@ -463,7 +493,7 @@ def _wrap_security_headers(send: Send) -> Send:
 
 def _exceeds_content_length(scope: Scope, limit: int) -> bool:
     cl = _header_value(scope, b"content-length")
-    return bool(cl and cl.isascii() and cl.isdigit() and int(cl) > limit)
+    return bool(cl and cl.isascii() and cl.isdigit() and (len(cl) > 20 or int(cl) > limit))
 
 
 class _SecurityAndLimitsMiddleware:
@@ -602,18 +632,16 @@ async def _execute_upload(
     max_upload_bytes: int,
     job_semaphore: threading.Semaphore,
 ) -> TranscribeResponse:
-    if not job_semaphore.acquire(blocking=False):
-        await audio.close()
+    session = await _stream_upload_to_store(audio, store, max_upload_bytes)
+    acquired = job_semaphore.acquire(blocking=False)
+    if not acquired:
+        store.delete(session.session_id)
         raise HTTPException(status_code=503, detail="Server is busy processing another request.")
-    session: AudioSession | None = None
     succeeded = False
     try:
-        session = await _stream_upload_to_store(audio, store, max_upload_bytes)
         # Keep cached transcribers alignment- and VAD-neutral so weights are reused across modes.
         config = TranscriptionConfig(
-            model_size=model_size,
-            backend=backend,
-            alignment=AlignmentMode.NONE,
+            model_size=model_size, backend=backend, alignment=AlignmentMode.NONE
         )
         transcriber = await run_in_threadpool(get_transcriber, config)
         result = await run_in_threadpool(
@@ -629,13 +657,15 @@ async def _execute_upload(
         return result
     except (BackendUnavailableError, ForcedAlignUnavailableError) as err:
         raise HTTPException(status_code=501, detail=str(err)) from err
+    except FileNotFoundError as err:
+        raise HTTPException(status_code=404, detail="Audio session not found.") from err
     except ValueError as err:
         logger.warning("Transcription rejected invalid audio: %s", err)
         raise HTTPException(status_code=400, detail="Could not decode audio file.") from err
     finally:
-        job_semaphore.release()
-        if session is not None and not succeeded:
+        if not succeeded:
             store.delete(session.session_id)
+        job_semaphore.release()
 
 
 def _register_routes(
@@ -718,21 +748,17 @@ def create_app(
     max_concurrent_jobs: int = DEFAULT_MAX_CONCURRENT_JOBS,
     allowed_hosts: Sequence[str] = DEFAULT_ALLOWED_HOSTS,
 ) -> FastAPI:
-    """Create the FastAPI application serving the local web studio and API.
-
-    Enforces bounded upload/IPA request bodies, LRU session/model caches, concurrent
-    job saturation limits, same-origin POST checks, trusted Host filtering, and
-    baseline HTTP security headers.
-    """
-    if isinstance(max_upload_bytes, bool) or max_upload_bytes <= 0:
-        raise ValueError(f"max_upload_bytes must be positive, got {max_upload_bytes}")
+    """Create the FastAPI app with upload/IPA caps, LRU caches, locks, and HTTP hardening."""
+    max_upload_bytes = _validate_positive_int(max_upload_bytes, "max_upload_bytes")
+    max_cached_models = _validate_positive_int(max_cached_models, "max_cached_models")
+    max_concurrent_jobs = _validate_positive_int(max_concurrent_jobs, "max_concurrent_jobs")
     factory: TranscriberFactory = transcriber_factory or create_transcriber
     store = AudioSessionStore(max_sessions=max_sessions, max_total_bytes=max_total_bytes)
     cache: OrderedDict[tuple[BackendName, WhisperModelSize, str, str], TranscriberLike] = (
         OrderedDict()
     )
     cache_lock = threading.Lock()
-    job_semaphore = threading.Semaphore(max(1, max_concurrent_jobs))
+    job_semaphore = threading.Semaphore(max_concurrent_jobs)
 
     def get_transcriber(config: TranscriptionConfig) -> TranscriberLike:
         key = (
@@ -747,7 +773,7 @@ def create_app(
                 return cache[key]
             instance = factory(config)
             cache[key] = instance
-            while len(cache) > max(1, max_cached_models):
+            while len(cache) > max_cached_models:
                 cache.popitem(last=False)
             return instance
 

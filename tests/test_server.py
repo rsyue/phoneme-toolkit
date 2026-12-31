@@ -1,6 +1,7 @@
 """Core tests for the FastAPI server, upload workflow, and audio session routes."""
 
 import io
+import threading
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -321,45 +322,44 @@ def test_security_headers_origin_host_and_body_limits(monkeypatch: pytest.Monkey
             assert r.headers["referrer-policy"] == "no-referrer"
             assert "default-src 'self'" in r.headers["content-security-policy"]
         assert c.get("/api/models", headers={"Host": "evil.example"}).status_code == 400
-        bad_origin = c.post(
-            "/api/ipa", json={"words": []}, headers={"Origin": "https://evil.example"}
+        bad_origins = ("https://evil.example", "null", "https://testserver", "http://[invalid")
+        assert all(
+            c.post("/api/ipa", json={"words": []}, headers={"Origin": o}).status_code == 403
+            for o in bad_origins
         )
-        assert bad_origin.status_code == 403
-        cross_site = c.post(
-            "/api/ipa", json={"words": []}, headers={"Sec-Fetch-Site": "cross-site"}
-        )
-        assert cross_site.status_code == 403
-        over_chunk = c.post(
+        ok_hdr = {"Origin": "http://testserver"}
+        assert c.post("/api/ipa", json={"words": []}, headers=ok_hdr).status_code == 200
+        cs_hdr = {"Sec-Fetch-Site": "cross-site"}
+        assert c.post("/api/ipa", json={"words": []}, headers=cs_hdr).status_code == 403
+        over = c.post(
             "/api/transcribe",
             content=(b"x" * 700 for _ in range(1)),
             headers={"content-type": "multipart/form-data; boundary=b"},
         )
-        assert over_chunk.status_code == 413
-        assert over_chunk.headers["x-content-type-options"] == "nosniff"
+        assert over.status_code == 413 and over.headers["x-content-type-options"] == "nosniff"
     with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as c:
-        bad_lang = c.post(
-            "/api/transcribe",
-            files={"audio": ("ok.wav", wav, "audio/wav")},
-            data={"language": "en;rm -rf"},
-        )
-        assert bad_lang.status_code == 400
-        big_ipa = c.post("/api/ipa", content=b'{"words":[' + b" " * (2 * 1024 * 1024) + b"]}")
-        assert big_ipa.status_code == 413
-        bad_words = c.post(
-            "/api/ipa",
-            json={"words": [{"word": "a", "start": 0.0, "end": 0.1, "probability": 1.0}] * 20_001},
-        )
-        assert bad_words.status_code == 422
+        f = {"audio": ("ok.wav", wav, "audio/wav")}
+        assert c.post("/api/transcribe", files=f, data={"language": "en;rm -rf"}).status_code == 400
+        big = b'{"words":[' + b" " * (2 * 1024 * 1024) + b"]}"
+        assert c.post("/api/ipa", content=big).status_code == 413
+        w = {"word": "a", "start": 0.0, "end": 0.1, "probability": 1.0}
+        assert c.post("/api/ipa", json={"words": [w] * 20_001}).status_code == 422
 
 
 def test_lru_eviction_delete_sanitized_errors_and_concurrency() -> None:
-    import threading
+    from phoneme_toolkit.server import _sanitize_filename
 
     wav = _make_wav_bytes()
-    store = AudioSessionStore(max_sessions=2, max_total_bytes=len(wav) * 2)
+    assert _sanitize_filename("..")[0] == "recording.bin"
+    assert len(_sanitize_filename("x." + "a" * 200)[0]) <= 128
+    with pytest.raises(ValueError, match="positive"):
+        AudioSessionStore(max_sessions=0)
+    with pytest.raises(ValueError, match="positive"):
+        create_app(max_cached_models=True)
+    store = AudioSessionStore(max_sessions=10, max_total_bytes=len(wav) * 2)
     s1 = store.save(wav, "a.wav", "audio/wav")
     s2 = store.save(wav, "b.wav", "audio/wav")
-    assert store.get(s1.session_id) is not None  # marks s1 most recently used
+    assert store.get(s1.session_id) is not None
     s3 = store.save(wav, "c.wav", "audio/wav")
     assert store.get(s2.session_id) is None and not s2.path.exists()
     assert store.get(s1.session_id) is not None and store.get(s3.session_id) is not None
@@ -379,7 +379,7 @@ def test_lru_eviction_delete_sanitized_errors_and_concurrency() -> None:
         created.append(config.model_size.value)
         return _BlockingTranscriber(config)
 
-    app = create_app(transcriber_factory=_factory, max_cached_models=1, max_concurrent_jobs=1)
+    app = create_app(transcriber_factory=_factory, max_cached_models=2, max_concurrent_jobs=1)
     release.set()
     with TestClient(app) as c:
         bad = c.post("/api/transcribe", files={"audio": ("bad.wav", b"not-wav", "audio/wav")})
@@ -399,7 +399,12 @@ def test_lru_eviction_delete_sanitized_errors_and_concurrency() -> None:
             files={"audio": ("b.wav", wav, "audio/wav")},
             data={"model_size": "base"},
         )
-        assert created == ["base", "tiny", "base"]
+        c.post(
+            "/api/transcribe",
+            files={"audio": ("c.wav", wav, "audio/wav")},
+            data={"model_size": "small"},
+        )
+        assert created == ["base", "tiny", "small"]
 
         started.clear()
         release.clear()

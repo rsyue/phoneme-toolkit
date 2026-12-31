@@ -43,6 +43,7 @@ def _finalize_samples(
 
 
 DEFAULT_MAX_DURATION_S = 3600.0
+_MAX_PRIMING_S = 1.0
 
 
 def decode_mono_audio(
@@ -62,9 +63,14 @@ def decode_mono_audio(
         raise FileNotFoundError(f"Audio file not found: {audio_path}")
     if target_sample_rate <= 0:
         raise ValueError(f"target_sample_rate must be positive, got {target_sample_rate}")
-    if max_duration_s is not None and (not math.isfinite(max_duration_s) or max_duration_s <= 0.0):
+    if max_duration_s is not None and (
+        isinstance(max_duration_s, bool)
+        or not math.isfinite(max_duration_s)
+        or max_duration_s <= 0.0
+    ):
         raise ValueError(f"max_duration_s must be finite and positive, got {max_duration_s}")
     max_samples = int(max_duration_s * target_sample_rate) if max_duration_s is not None else None
+    max_priming = int(_MAX_PRIMING_S * target_sample_rate)
     chunks: list[npt.NDArray[np.float32]] = []
     total_samples = 0
     resampler = av.AudioResampler(format="fltp", layout="mono", rate=target_sample_rate)
@@ -88,7 +94,10 @@ def decode_mono_audio(
                 for out in resampler.resample(frame):
                     chunk = np.asarray(out.to_ndarray(), dtype=np.float32).reshape(-1)
                     total_samples += chunk.size
-                    if max_samples is not None and total_samples - trim > max_samples:
+                    if (
+                        max_samples is not None
+                        and total_samples - min(trim, max_priming) > max_samples
+                    ):
                         raise ValueError(
                             f"Audio duration exceeds maximum limit of {max_duration_s:g} seconds."
                         )

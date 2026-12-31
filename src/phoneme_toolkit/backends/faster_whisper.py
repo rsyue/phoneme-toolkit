@@ -137,6 +137,7 @@ class WhisperTranscriber:
         validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
         selected_language = self._config.language if language is None else language
         use_vad = self._config.vad_filter if vad_filter is None else vad_filter
+        duration = float(samples.size / sample_rate)
         with self._lock:
             raw_segments, info = self._get_model().transcribe(
                 samples,
@@ -145,11 +146,8 @@ class WhisperTranscriber:
                 vad_filter=use_vad,
                 vad_parameters={"min_silence_duration_ms": 250} if use_vad else None,
             )
-            segments = [
-                _convert_segment(seg, max_end=float(samples.size / sample_rate))
-                for seg in raw_segments
-            ]
-        duration = float(samples.size / sample_rate)
+            # Materialize the lazy segment generator before releasing the model lock.
+            segments = [_convert_segment(seg, max_end=duration) for seg in raw_segments]
         if self._config.alignment == AlignmentMode.ENERGY:
             segments = refine_word_timestamps(segments, samples, sample_rate)
         elif self._config.alignment == AlignmentMode.FORCED:
