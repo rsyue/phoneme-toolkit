@@ -1,6 +1,8 @@
 """Accuracy tests for RMS energy word-boundary alignment and duration-scaled waveforms."""
 
+import wave
 from fractions import Fraction
+from pathlib import Path
 
 import numpy as np
 import numpy.typing as npt
@@ -13,7 +15,11 @@ from phoneme_toolkit.alignment import (
     compute_rms_envelope,
     refine_word_timestamps,
 )
-from phoneme_toolkit.audio import _leading_trim_samples, extract_waveform_from_samples
+from phoneme_toolkit.audio import (
+    _leading_trim_samples,
+    decode_mono_audio,
+    extract_waveform_from_samples,
+)
 from phoneme_toolkit.schemas import TranscriptSegment, TranscriptWord
 
 
@@ -129,3 +135,34 @@ def test_alignment_hardening_midpoint_sparse_tail_and_nonfinite() -> None:
         compute_rms_envelope(odd, 16000, frame_ms=10.0, hop_ms=20.0)
     with pytest.raises(ValueError, match="finite"):
         compute_rms_envelope(np.array([0.0, float("nan")], dtype=np.float32), 16000)
+
+
+def test_rounding_boundary_max_buckets_and_over_trim(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Burst right up to duration_s=1.0000625 never rounds past the clip boundary.
+    samples = _burst_signal([(0.60, 1.0000625)], duration_s=1.0000625)
+    seg = TranscriptSegment(
+        id=0,
+        start=0.65,
+        end=1.0,
+        text="end",
+        words=[TranscriptWord(word="end", start=0.65, end=1.0, probability=0.9)],
+    )
+    out = refine_word_timestamps([seg], samples, 16000)[0].words[0]
+    assert 0.0 <= out.start <= out.end <= 1.0000625
+
+    # max_buckets=100 lowers the default 200-bucket floor so 0.1 s uses 10 (~10 ms) buckets.
+    short_wf = extract_waveform_from_samples(
+        np.ones(1600, dtype=np.float32), 16000, max_buckets=100
+    )
+    assert len(short_wf.peaks) == 10
+
+    # Priming offset larger than the decoded sample count raises ValueError instead of empty audio.
+    wav_path = tmp_path / "trim.wav"
+    with wave.open(str(wav_path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\x00\x00" * 160)
+    monkeypatch.setattr("phoneme_toolkit.audio._leading_trim_samples", lambda *_a, **_k: 500)
+    with pytest.raises(ValueError, match="No decodable audio samples"):
+        decode_mono_audio(wav_path)

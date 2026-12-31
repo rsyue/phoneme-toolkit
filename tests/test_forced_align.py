@@ -215,3 +215,190 @@ def test_forced_align_segments_long_clips_per_window(
         align_words_from_emissions(
             segs[:1], bad_probs, {"<pad>": 0, "H": 99}, duration_s=0.4, blank_id=0
         )
+
+
+class _FakeTensor:
+    def __init__(self, arr: np.ndarray) -> None:
+        self._arr = arr
+
+    def cpu(self) -> "_FakeTensor":
+        return self
+
+    def numpy(self) -> np.ndarray:
+        return self._arr
+
+
+class _FakeProc:
+    def __init__(self, tok_pad: int | None, vocab: dict[str, int]) -> None:
+        from types import SimpleNamespace
+
+        self.tokenizer = SimpleNamespace(pad_token_id=tok_pad, get_vocab=lambda: vocab)
+
+    def __call__(self, samples: np.ndarray, **_kw: object) -> object:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(input_values=samples)
+
+
+class _FakeMdl:
+    def __init__(self, cfg_pad: int | None, vocab_size: int) -> None:
+        from types import SimpleNamespace
+
+        self.config = SimpleNamespace(pad_token_id=cfg_pad)
+        self._vocab_size = vocab_size
+
+    def eval(self) -> None:
+        return None
+
+    def __call__(self, _vals: object) -> object:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            logits=[_FakeTensor(np.zeros((6, self._vocab_size), dtype=np.float32))]
+        )
+
+
+def _make_mock_forced_aligner(
+    monkeypatch: pytest.MonkeyPatch,
+    tok_pad: int | None,
+    cfg_pad: int | None,
+    vocab: dict[str, int],
+    *,
+    trust_flags: list[object],
+    log_softmax_dims: list[int],
+    load_counter: list[int],
+) -> Wav2Vec2ForcedAligner:
+    import importlib as std_importlib
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    def _log_softmax(x: object, dim: int = -1) -> object:
+        log_softmax_dims.append(dim)
+        return x
+
+    def _proc_from_pretrained(*_a: object, **kw: object) -> _FakeProc:
+        trust_flags.append(kw.get("trust_remote_code"))
+        return _FakeProc(tok_pad, vocab)
+
+    def _mdl_from_pretrained(*_a: object, **kw: object) -> _FakeMdl:
+        load_counter.append(1)
+        trust_flags.append(kw.get("trust_remote_code"))
+        return _FakeMdl(cfg_pad, len(vocab))
+
+    def _fake_import(name: str) -> SimpleNamespace:
+        if name == "torch":
+            return SimpleNamespace(no_grad=nullcontext, log_softmax=_log_softmax)
+        return SimpleNamespace(
+            AutoProcessor=SimpleNamespace(from_pretrained=_proc_from_pretrained),
+            Wav2Vec2ForCTC=SimpleNamespace(from_pretrained=_mdl_from_pretrained),
+        )
+
+    monkeypatch.setattr(std_importlib, "import_module", _fake_import)
+    return Wav2Vec2ForcedAligner()
+
+
+def test_forced_align_loader_mocked_torch_transformers(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    trust_flags: list[object] = []
+    log_softmax_dims: list[int] = []
+    load_counter: list[int] = []
+    monkeypatch.setattr("phoneme_toolkit.acoustic_ipa.is_acoustic_available", lambda: True)
+
+    def _make(
+        tok_pad: int | None, cfg_pad: int | None, vocab: dict[str, int]
+    ) -> Wav2Vec2ForcedAligner:
+        return _make_mock_forced_aligner(
+            monkeypatch,
+            tok_pad,
+            cfg_pad,
+            vocab,
+            trust_flags=trust_flags,
+            log_softmax_dims=log_softmax_dims,
+            load_counter=load_counter,
+        )
+
+    # Thread-safe single load, trust_remote_code=False, log_softmax(dim=-1), and 0 precedence.
+    aligner = _make(0, 2, {"<pad>": 0, "A": 1, "B": 2})
+    threads = [threading.Thread(target=aligner._loader.load) for _ in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert len(load_counter) == 1 and trust_flags == [False, False]
+    assert aligner._loader.load().blank_id == 0
+    lp, _ = aligner._loader.predict_log_probs(np.zeros(1600, dtype=np.float32), 16000)
+    assert lp.shape == (6, 3) and log_softmax_dims == [-1]
+
+    # None falls back to model.config.pad_token_id, then vocab["<pad>"]; non-zero preserved.
+    assert _make(None, 2, {"<pad>": 0, "A": 1, "B": 2})._loader.load().blank_id == 2
+    assert _make(None, None, {"A": 0, "<pad>": 1})._loader.load().blank_id == 1
+    assert _make(1, 0, {"<pad>": 0, "A": 1})._loader.load().blank_id == 1
+
+
+def test_forced_align_dp_edge_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from phoneme_toolkit import forced_align as fa
+    from phoneme_toolkit._wav2vec2 import LoadedWav2Vec2
+
+    # Punctuation-only, empty-word segment clamping, and non-finite duration_s.
+    vocab = {"<pad>": 0, "|": 1, "H": 2, "I": 3}
+    punct = [
+        TranscriptSegment(
+            id=0,
+            start=0.1,
+            end=0.2,
+            text="...",
+            words=[TranscriptWord(word="...", start=0.1, end=0.2, probability=0.8)],
+        )
+    ]
+    assert align_words_from_emissions(punct, _emit([0, 2, 3, 0]), vocab, 0.4) == punct
+    assert align_words_from_emissions(punct, _emit([0, 2, 3, 0]), vocab, float("nan")) == punct
+    assert align_words_from_emissions(punct, _emit([0, 2, 3, 0]), vocab, float("inf")) == punct
+
+    empty_then_word = [
+        TranscriptSegment(id=0, start=0.0, end=0.5, text="", words=[]),
+        TranscriptSegment(
+            id=1,
+            start=0.2,
+            end=0.4,
+            text="hi",
+            words=[TranscriptWord(word="hi", start=0.2, end=0.4, probability=0.9)],
+        ),
+        TranscriptSegment(id=2, start=0.9, end=1.2, text="", words=[]),
+    ]
+    rebuilt = fa._rebuild_segments(
+        empty_then_word, [TranscriptWord(word="hi", start=0.2, end=0.4, probability=0.9)], 0.6
+    )
+    assert rebuilt[0].end <= rebuilt[1].start and rebuilt[2].end <= 0.6
+
+    # Trailing-token termination (state num_states - 2 wins when final frame prefers token over blank).
+    tok_end = _emit([2, 3, 3])
+    assert viterbi_ctc_align(tok_end, [2, 3], blank_id=0)[-1][1] == 2
+
+    # Non-swallowed NaN ValueError and _MAX_DP_CELLS budget overflow.
+    nan_probs = _emit([0, 2, 3, 0]).astype(np.float64)
+    nan_probs[0, 0] = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        align_words_from_emissions(
+            [empty_then_word[1]], nan_probs, vocab, duration_s=0.4, blank_id=0
+        )
+    monkeypatch.setattr(fa, "_MAX_DP_CELLS", 10)
+    with pytest.raises(fa._AlignmentBudgetError, match="budget"):
+        align_words_from_emissions(
+            [empty_then_word[1]], _emit([0, 2, 3, 0]), vocab, duration_s=0.4, blank_id=0
+        )
+    wav_path = tmp_path / "nan.wav"
+    wav_path.write_bytes(_wav_bytes(n_frames=16000))
+    loaded = LoadedWav2Vec2(
+        torch=object(),
+        processor=object(),
+        model=object(),
+        vocab=vocab,
+        id_to_token={v: k for k, v in vocab.items()},
+        blank_id=0,
+    )
+    aligner = fa.Wav2Vec2ForcedAligner()
+    monkeypatch.setattr(aligner._loader, "load", lambda: loaded)
+    monkeypatch.setattr(aligner._loader, "predict_log_probs", lambda _s, _sr: (nan_probs, loaded))
+    with pytest.raises(RuntimeError, match="model failure"):
+        aligner.align([empty_then_word[1]], wav_path)
