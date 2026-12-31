@@ -126,9 +126,9 @@ async def _stream_upload_to_store(
         succeeded = True
         return session
     finally:
-        await audio.close()
         if not succeeded:
             dest.unlink(missing_ok=True)
+        await audio.close()
 
 
 class TranscriberLike(Protocol):
@@ -347,6 +347,7 @@ def _reject_oversized_content_length(request: Request, max_bytes: int) -> None:
     content_length = request.headers.get("content-length")
     if (
         content_length
+        and content_length.isascii()
         and content_length.isdigit()
         and int(content_length) > max_bytes + _MULTIPART_OVERHEAD_BYTES
     ):

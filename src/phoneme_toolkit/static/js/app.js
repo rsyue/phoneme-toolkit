@@ -137,9 +137,9 @@ async function ensureIpaLoaded() {
     $("ipa-status").textContent = "";
     drawTimeline();
   } catch (err) {
-    if (err?.name === "AbortError" || !ipaGuard.isCurrent(req.id)) return;
+    if (!ipaGuard.isCurrent(req.id)) return;
     ipaGuard.clearInFlight(req.id);
-    if ($("ipa-panel").classList.contains("is-hidden")) return;
+    if (err?.name === "AbortError" || $("ipa-panel").classList.contains("is-hidden")) return;
     currentIpa = [];
     $("ipa-status").textContent = err.message;
     drawTimeline();
@@ -161,6 +161,7 @@ $("toggle-ipa-btn").addEventListener("click", async () => {
   $("toggle-ipa-btn").setAttribute("aria-pressed", String(!hidden));
   if (hidden) {
     ipaGuard.reset();
+    currentIpa = [];
     $("ipa-status").textContent = "";
   } else {
     await ensureIpaLoaded();
