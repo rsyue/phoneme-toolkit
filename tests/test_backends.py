@@ -3,7 +3,7 @@
 import io
 import wave
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -16,6 +16,7 @@ from phoneme_toolkit.backends import (
     Transcriber,
     WhisperTranscriber,
     create_transcriber,
+    is_backend_available,
 )
 from phoneme_toolkit.schemas import BackendName, TranscriptionConfig, WhisperModelSize
 from phoneme_toolkit.server import create_app
@@ -82,10 +83,32 @@ def test_missing_openai_whisper_extra_errors_cleanly(
         OpenAIWhisperTranscriber().transcribe(tmp_path / "sample.wav")
 
     with TestClient(create_app()) as client:
-        assert "openai-whisper" in client.get("/api/models").json()["backends"]
+        models_body = client.get("/api/models").json()
+        assert "openai-whisper" in models_body["backends"]
+        assert models_body["available_backends"] == ["faster-whisper"]
         res = client.post(
             "/api/transcribe",
             files={"audio": ("s.wav", _wav_bytes(), "audio/wav")},
             data={"model_size": "tiny", "backend": "openai-whisper"},
         )
         assert res.status_code == 501 and "openai-whisper" in res.json()["detail"]
+
+
+def test_backend_availability_explicit_and_import_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="Unsupported transcription backend"):
+        is_backend_available(cast(BackendName, "unknown"))
+
+    monkeypatch.setattr(
+        "phoneme_toolkit.backends.openai_whisper.is_openai_whisper_available", lambda: True
+    )
+
+    def _broken_import(_name: str) -> object:
+        raise ImportError("missing transitive dep")
+
+    monkeypatch.setattr(
+        "phoneme_toolkit.backends.openai_whisper.importlib.import_module", _broken_import
+    )
+    with pytest.raises(BackendUnavailableError, match="missing transitive dep"):
+        OpenAIWhisperTranscriber().transcribe(tmp_path / "sample.wav")
