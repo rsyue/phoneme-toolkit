@@ -144,3 +144,43 @@ def test_backend_availability_explicit_and_import_error(
     )
     with pytest.raises(ValueError, match="audio_path is required"):
         OpenAIWhisperTranscriber(forced_cfg).transcribe_samples(samples, 16000)
+
+
+def test_openai_whisper_clamps_inverted_and_nan_bounds(tmp_path: Path) -> None:
+    class _InvertedOpenAIModel:
+        def transcribe(
+            self, audio: npt.NDArray[np.float32], *, word_timestamps: bool, language: str | None
+        ) -> dict[str, Any]:
+            return {
+                "text": "ok",
+                "language": "en",
+                "segments": [
+                    {
+                        "id": 0,
+                        "start": 0.5,
+                        "end": 0.2,
+                        "text": "ok",
+                        "words": [
+                            {
+                                "word": "ok",
+                                "start": 0.4,
+                                "end": 0.1,
+                                "probability": float("nan"),
+                            }
+                        ],
+                    }
+                ],
+            }
+
+    wav_path = tmp_path / "inv.wav"
+    wav_path.write_bytes(_wav_bytes())
+    cfg = TranscriptionConfig(
+        backend=BackendName.OPENAI_WHISPER,
+        model_size=WhisperModelSize.TINY,
+        alignment=AlignmentMode.NONE,
+    )
+    result = OpenAIWhisperTranscriber(cfg, model=_InvertedOpenAIModel()).transcribe(wav_path)
+    seg = result.segments[0]
+    assert seg.start == 0.5 and seg.end == 0.5
+    assert seg.words[0].start == 0.4 and seg.words[0].end == 0.4
+    assert seg.words[0].probability == 0.0

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class WhisperModelSize(StrEnum):
@@ -54,21 +54,28 @@ class TranscriptionConfig(_FrozenModel):
     alignment: AlignmentMode = AlignmentMode.ENERGY
 
 
-class TranscriptWord(_FrozenModel):
+class _TimeSpanModel(_FrozenModel):
+    start: float = Field(ge=0.0, allow_inf_nan=False)
+    end: float = Field(ge=0.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _check_ordered_bounds(self) -> Self:
+        if self.end < self.start:
+            raise ValueError(f"end ({self.end}) must be >= start ({self.start})")
+        return self
+
+
+class TranscriptWord(_TimeSpanModel):
     """Recognized word with start and end timestamps in seconds."""
 
     word: str
-    start: float = Field(ge=0.0)
-    end: float = Field(ge=0.0)
     probability: float = Field(ge=0.0, le=1.0)
 
 
-class TranscriptSegment(_FrozenModel):
+class TranscriptSegment(_TimeSpanModel):
     """Contiguous phrase segment containing aligned word timings."""
 
     id: int
-    start: float = Field(ge=0.0)
-    end: float = Field(ge=0.0)
     text: str
     words: list[TranscriptWord]
 
@@ -80,13 +87,11 @@ class IpaMode(StrEnum):
     ACOUSTIC = "acoustic"
 
 
-class IpaToken(_FrozenModel):
+class IpaToken(_TimeSpanModel):
     """A phonetic transcription span aligned to the timeline in seconds."""
 
     text: str
     ipa: str
-    start: float = Field(ge=0.0, allow_inf_nan=False)
-    end: float = Field(ge=0.0, allow_inf_nan=False)
 
 
 class TranscriptResult(_FrozenModel):
@@ -95,7 +100,7 @@ class TranscriptResult(_FrozenModel):
     text: str
     language: str
     language_probability: float = Field(ge=0.0, le=1.0)
-    duration: float = Field(ge=0.0)
+    duration: float = Field(ge=0.0, allow_inf_nan=False)
     model_size: WhisperModelSize
     segments: list[TranscriptSegment]
     ipa_tokens: list[IpaToken] | None = None
@@ -119,10 +124,13 @@ class IpaResponse(_FrozenModel):
 class WaveformData(_FrozenModel):
     """Normalized amplitude envelope for timeline waveform rendering."""
 
-    duration: float = Field(ge=0.0)
+    duration: float = Field(ge=0.0, allow_inf_nan=False)
     sample_rate: int = Field(gt=0)
     bucket_duration_s: float = Field(
-        default=0.0, ge=0.0, description="Duration of each waveform peak bucket in seconds."
+        default=0.0,
+        ge=0.0,
+        allow_inf_nan=False,
+        description="Duration of each waveform peak bucket in seconds.",
     )
     peaks: list[float]
 

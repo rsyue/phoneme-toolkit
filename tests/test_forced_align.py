@@ -117,7 +117,7 @@ def test_align_words_bounds_unalignable_and_folds_case() -> None:
 def test_forced_align_unavailable_server_and_cli_fast_fail(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr("phoneme_toolkit.forced_align.is_acoustic_available", lambda: False)
+    monkeypatch.setattr("phoneme_toolkit.acoustic_ipa.is_acoustic_available", lambda: False)
     with pytest.raises(ForcedAlignUnavailableError, match=r"phoneme-toolkit\[acoustic\]"):
         Wav2Vec2ForcedAligner().align([], tmp_path / "audio.wav")
     with pytest.raises(SystemExit) as exc:
