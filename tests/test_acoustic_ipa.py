@@ -1,6 +1,7 @@
 """Tests for acoustic CTC phoneme timing, RMS waveform alignment, locking, and routes."""
 
 import io
+import json
 import threading
 import wave
 from pathlib import Path
@@ -10,6 +11,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from phoneme_toolkit import cli
 from phoneme_toolkit.acoustic_ipa import (
@@ -240,11 +242,10 @@ def test_acoustic_errors_thread_safe_load_and_cli_fast_fail(
     assert _valley_time(np.full(10, 0.1, dtype=np.float32), 0.1, 0.2, 0.02, 0.02) == pytest.approx(
         0.15
     )
-    assert (
-        0.1
-        <= _valley_time(np.array([0.5, 0.0, 0.5], dtype=np.float32), 0.1, 0.12, 0.05, 0.05)
-        <= 0.12
-    )
+    # Valley center (0.125 s at frame 2) clamps to right_s (0.11 s).
+    assert _valley_time(
+        np.array([0.5, 0.5, 0.0, 0.5], dtype=np.float32), 0.05, 0.11, 0.05, 0.05
+    ) == pytest.approx(0.11)
     # pad_token_id precedence: 0 beats model.config; None falls back to vocab["<pad>"]; non-zero kept.
     assert (
         _resolve_blank_id(
@@ -292,29 +293,29 @@ def test_acoustic_errors_thread_safe_load_and_cli_fast_fail(
 def test_acoustic_edge_cases_and_cli_happy_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import json
-
-    from pydantic import ValidationError
-
     vocab = {0: "<pad>", 1: "h", 2: "a"}
-    # CNN frame-count mismatch and non-16 kHz audio both fall back to proportional timing.
+    # CNN frame-count mismatch falls back to proportional timing.
     mismatch = decode_ctc_spans([0, 1, 0, 2], vocab, duration_s=0.4, num_samples=16000)
     assert mismatch[0].start == pytest.approx(0.1) and mismatch[1].end == pytest.approx(0.4)
+    # num_samples=1360 matches 4 CNN frames at 16 kHz, isolating sample_rate=8000 fallback.
     non16 = decode_ctc_spans(
-        [0, 1, 0, 2], vocab, duration_s=0.4, num_samples=3200, sample_rate=8000
+        [0, 1, 0, 2], vocab, duration_s=0.4, num_samples=1360, sample_rate=8000
     )
     assert non16[0].start == pytest.approx(0.1) and non16[1].end == pytest.approx(0.4)
-    # CNN span tail is clamped to duration_s when num_samples is slightly shorter than receptive field.
-    clamped = decode_ctc_spans([0, 1], vocab, duration_s=0.04, num_samples=720, sample_rate=16000)
-    assert clamped[0].end == pytest.approx(0.04)
+    # Span 0 (0.02..0.045) proves CNN timing; span 1 tail (0.065) clamps to shorter duration_s (0.06).
+    clamped = decode_ctc_spans(
+        [0, 1, 2], vocab, duration_s=0.06, num_samples=1040, sample_rate=16000
+    )
+    assert (clamped[0].start, clamped[0].end) == pytest.approx((0.02, 0.045))
+    assert (clamped[1].start, clamped[1].end) == pytest.approx((0.04, 0.06))
 
-    # Outer silent phone near a prior burst does not expand into the burst; reversed pair stays monotonic.
+    # Outer silent phone near a prior burst does not expand into the burst; reversed pair stays flush.
     samples = _burst([(0.10, 0.30)], duration_s=1.0)
     silent_after = align_acoustic_phones(
-        [IpaToken(text="s", ipa="s", start=0.50, end=0.55)], samples, 16000
+        [IpaToken(text="s", ipa="s", start=0.35, end=0.40)], samples, 16000
     )
-    assert silent_after[0].start == pytest.approx(0.50) and silent_after[0].end == pytest.approx(
-        0.55
+    assert silent_after[0].start == pytest.approx(0.35) and silent_after[0].end == pytest.approx(
+        0.40
     )
     rev = align_acoustic_phones(
         [
@@ -324,12 +325,12 @@ def test_acoustic_edge_cases_and_cli_happy_path(
         samples,
         16000,
     )
-    assert rev[0].start <= rev[0].end <= rev[1].start <= rev[1].end <= 1.0
+    assert 0.0 <= rev[0].start <= rev[0].end == rev[1].start <= rev[1].end <= 1.0
 
     with pytest.raises(ValidationError):
         IpaToken(text="x", ipa="x", start=0.0, end=float("inf"))
 
-    # CLI --ipa --ipa-mode acoustic happy path emits acoustic_ipa tokens in JSON output.
+    # CLI --ipa --ipa-mode acoustic happy path emits ipa_tokens in JSON output.
     wav_path = tmp_path / "cli_ac.wav"
     wav_path.write_bytes(_wav_bytes())
     monkeypatch.setattr("phoneme_toolkit.acoustic_ipa.is_acoustic_available", lambda: True)

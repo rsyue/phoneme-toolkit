@@ -152,7 +152,7 @@ def test_rounding_boundary_max_buckets_and_over_trim(
     out = refine_word_timestamps([seg], samples, 16000)[0].words[0]
     assert 0.0 <= out.start <= out.end <= 1.0000625
 
-    # max_buckets=100 lowers the default 200-bucket floor so 0.1 s uses 10 (~10 ms) buckets.
+    # max_buckets=100 drops the 200-bucket floor to 1 so 0.1 s uses 10 (10 ms) buckets.
     short_wf = extract_waveform_from_samples(
         np.ones(1600, dtype=np.float32), 16000, max_buckets=100
     )

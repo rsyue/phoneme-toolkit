@@ -209,4 +209,5 @@ def test_openai_whisper_fallback_normalization(tmp_path: Path) -> None:
     result = OpenAIWhisperTranscriber(cfg, model=_FallbackOpenAIModel()).transcribe(wav_path)
     assert result.text == "First second"
     assert result.language == "unknown"
-    assert result.segments[0].words == []
+    assert len(result.segments) == 2
+    assert result.segments[0].words == [] and result.segments[1].words == []
