@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import logging
 import re
 import sys
 import threading
@@ -13,10 +14,10 @@ from pathlib import Path
 
 import uvicorn
 
-from phoneme_toolkit import acoustic_ipa
+from phoneme_toolkit import _wav2vec2, acoustic_ipa
 from phoneme_toolkit.backends import BackendUnavailableError
 from phoneme_toolkit.forced_align import FORCED_ALIGN_INSTALL_HINT, ForcedAlignUnavailableError
-from phoneme_toolkit.ipa import words_to_ipa
+from phoneme_toolkit.pipeline import transcribe_and_align
 from phoneme_toolkit.schemas import (
     AlignmentMode,
     BackendName,
@@ -25,7 +26,6 @@ from phoneme_toolkit.schemas import (
     WhisperModelSize,
 )
 from phoneme_toolkit.server import create_app
-from phoneme_toolkit.transcriber import transcribe_audio
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -148,8 +148,18 @@ def _fail(err: BaseException) -> None:
     sys.exit(1)
 
 
+def _configure_logging() -> None:
+    pkg_logger = logging.getLogger("phoneme_toolkit")
+    if not pkg_logger.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        pkg_logger.addHandler(handler)
+    pkg_logger.setLevel(logging.WARNING)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Parse CLI arguments and run the requested subcommand (defaults to `serve`)."""
+    _configure_logging()
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw or (raw[0].startswith("-") and raw[0] not in ("-h", "--help")):
         raw = ["serve", *raw]
@@ -160,10 +170,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         except ValueError as err:
             _fail(err)
         return
-    if args.align == AlignmentMode.FORCED and not acoustic_ipa.is_acoustic_available():
+    if args.align == AlignmentMode.FORCED and not _wav2vec2.is_acoustic_available():
         print(f"Error: {FORCED_ALIGN_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
-    if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not acoustic_ipa.is_acoustic_available():
+    if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not _wav2vec2.is_acoustic_available():
         print(f"Error: {acoustic_ipa.ACOUSTIC_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
     config = TranscriptionConfig(
@@ -176,14 +186,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         alignment=args.align,
     )
     try:
-        result = transcribe_audio(args.audio, config=config)
-        if args.ipa:
-            if args.ipa_mode == IpaMode.ACOUSTIC:
-                ipa_tokens = acoustic_ipa.AcousticPhonemeRecognizer().recognize(args.audio)
-            else:
-                all_words = [word for segment in result.segments for word in segment.words]
-                ipa_tokens = words_to_ipa(all_words)
-            result = result.model_copy(update={"ipa_tokens": ipa_tokens})
+        result = transcribe_and_align(
+            args.audio, config=config, include_ipa=args.ipa, ipa_mode=args.ipa_mode
+        )
     except (
         FileNotFoundError,
         ValueError,

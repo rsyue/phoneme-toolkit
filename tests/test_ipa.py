@@ -8,6 +8,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi import Request, Response
 from fastapi.testclient import TestClient
@@ -152,8 +153,21 @@ def test_transcript_result_ipa_tokens_and_cli_ipa_flag(
     )
     assert with_ipa.ipa_tokens == [tok]
 
-    monkeypatch.setattr("phoneme_toolkit.cli.transcribe_audio", lambda *_a, **_k: sample_result)
-    cli.main(["transcribe", str(tmp_path / "sample.wav"), "--ipa"])
+    monkeypatch.setattr(
+        "phoneme_toolkit.pipeline.create_transcriber",
+        lambda _cfg: type(
+            "_Stub",
+            (),
+            {"transcribe": lambda _self, _path, language=None: sample_result},
+        )(),
+    )
+    audio_path = tmp_path / "sample.wav"
+    audio_path.write_bytes(b"RIFF")
+    monkeypatch.setattr(
+        "phoneme_toolkit.pipeline.decode_mono_audio",
+        lambda _path, target_sample_rate=16000: (np.zeros(1600, dtype=np.float32), 16000),
+    )
+    cli.main(["transcribe", str(audio_path), "--ipa"])
     payload = json.loads(capsys.readouterr().out)
     assert len(payload["ipa_tokens"]) == 1
     assert payload["ipa_tokens"][0]["text"] == "hello"

@@ -109,7 +109,7 @@ def test_transcriber_handles_none_words_empty_segments_and_clamping(
     assert result.segments[2].words[0].probability == 0.0
 
     monkeypatch.setattr(
-        "phoneme_toolkit.transcriber.create_transcriber",
+        "phoneme_toolkit.pipeline.create_transcriber",
         lambda cfg: WhisperTranscriber(cfg, model=_MultiSegModel()),
     )
     wrapped: TranscriptResult = transcribe_audio(audio_path, TranscriptionConfig())
@@ -151,9 +151,7 @@ def test_transcriber_forwards_vad_and_alignment_none(
         refine_called = True
         raise AssertionError("refine_word_timestamps should not run for AlignmentMode.NONE")
 
-    monkeypatch.setattr(
-        "phoneme_toolkit.backends.faster_whisper.refine_word_timestamps", _fail_refine
-    )
+    monkeypatch.setattr("phoneme_toolkit.pipeline.refine_word_timestamps", _fail_refine)
     audio_path = tmp_path / "vad.wav"
     _write_silence(audio_path)
 
@@ -167,5 +165,19 @@ def test_transcriber_forwards_vad_and_alignment_none(
         assert (res.segments[0].words[0].start, res.segments[0].words[0].end) == (0.01, 1.0)
         assert res.segments[0].end == 1.0
 
-    assert calls == [(True, {"min_silence_duration_ms": 250}), (False, None)]
+    monkeypatch.setattr(
+        "phoneme_toolkit.pipeline.create_transcriber",
+        lambda cfg: WhisperTranscriber(cfg, model=_SpyModel()),
+    )
+    res_none = transcribe_audio(
+        audio_path,
+        TranscriptionConfig(model_size=WhisperModelSize.TINY, alignment=AlignmentMode.NONE),
+    )
+    assert (res_none.segments[0].words[0].start, res_none.segments[0].words[0].end) == (0.01, 1.0)
+    assert not refine_called
+    assert calls == [
+        (True, {"min_silence_duration_ms": 250}),
+        (False, None),
+        (True, {"min_silence_duration_ms": 250}),
+    ]
     assert not refine_called

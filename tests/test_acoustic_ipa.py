@@ -141,8 +141,8 @@ def test_acoustic_errors_thread_safe_load_and_cli_fast_fail(
         nonlocal called
         called = True
 
-    monkeypatch.setattr("phoneme_toolkit.acoustic_ipa.is_acoustic_available", lambda: False)
-    monkeypatch.setattr("phoneme_toolkit.cli.transcribe_audio", _fail_tx)
+    monkeypatch.setattr("phoneme_toolkit._wav2vec2.is_acoustic_available", lambda: False)
+    monkeypatch.setattr("phoneme_toolkit.cli.transcribe_and_align", _fail_tx)
     with pytest.raises(AcousticUnavailableError, match=r"phoneme-toolkit\[acoustic\]"):
         AcousticPhonemeRecognizer().recognize(tmp_path / "audio.wav")
     with pytest.raises(SystemExit) as exc:
@@ -213,7 +213,7 @@ def test_acoustic_errors_thread_safe_load_and_cli_fast_fail(
 
     import importlib as std_importlib
 
-    monkeypatch.setattr("phoneme_toolkit.acoustic_ipa.is_acoustic_available", lambda: True)
+    monkeypatch.setattr("phoneme_toolkit._wav2vec2.is_acoustic_available", lambda: True)
     with monkeypatch.context() as mp:
         mp.setattr(std_importlib, "import_module", _fake_import)
         rec = AcousticPhonemeRecognizer()
@@ -333,13 +333,13 @@ def test_acoustic_edge_cases_and_cli_happy_path(
     # CLI --ipa --ipa-mode acoustic happy path emits ipa_tokens in JSON output.
     wav_path = tmp_path / "cli_ac.wav"
     wav_path.write_bytes(_wav_bytes())
-    monkeypatch.setattr("phoneme_toolkit.acoustic_ipa.is_acoustic_available", lambda: True)
+    monkeypatch.setattr("phoneme_toolkit._wav2vec2.is_acoustic_available", lambda: True)
     monkeypatch.setattr(
-        "phoneme_toolkit.cli.transcribe_audio",
-        lambda path, config: _FakeTranscriber(config).transcribe(path),
+        "phoneme_toolkit.pipeline.create_transcriber",
+        lambda cfg: _FakeTranscriber(cfg),
     )
     monkeypatch.setattr(
-        "phoneme_toolkit.acoustic_ipa.AcousticPhonemeRecognizer",
+        "phoneme_toolkit.pipeline.AcousticPhonemeRecognizer",
         lambda: _StubAcoustic(),
     )
     cli.main(["transcribe", str(wav_path), "--ipa", "--ipa-mode", "acoustic"])

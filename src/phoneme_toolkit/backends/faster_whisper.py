@@ -10,26 +10,22 @@ from typing import TYPE_CHECKING, Protocol
 
 from faster_whisper import WhisperModel
 
-from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.backends.base import (
-    ForcedAlignerLike,
     clamp_probability,
     clamp_time_span,
     validate_sample_inputs,
 )
-
-if TYPE_CHECKING:
-    import numpy as np
-    import numpy.typing as npt
-from phoneme_toolkit.forced_align import Wav2Vec2ForcedAligner
 from phoneme_toolkit.schemas import (
-    AlignmentMode,
     TranscriptionConfig,
     TranscriptResult,
     TranscriptSegment,
     TranscriptWord,
 )
+
+if TYPE_CHECKING:
+    import numpy as np
+    import numpy.typing as npt
 
 logger = logging.getLogger(__name__)
 
@@ -107,11 +103,9 @@ class WhisperTranscriber:
         config: TranscriptionConfig | None = None,
         *,
         model: _FasterWhisperModelLike | None = None,
-        forced_aligner: ForcedAlignerLike | None = None,
     ) -> None:
         self._config = config or TranscriptionConfig()
         self._model = model
-        self._forced_aligner: ForcedAlignerLike | None = forced_aligner
         self._lock = threading.Lock()
 
     def _get_model(self) -> _FasterWhisperModelLike:
@@ -148,15 +142,6 @@ class WhisperTranscriber:
             )
             # Materialize the lazy segment generator before releasing the model lock.
             segments = [_convert_segment(seg, max_end=duration) for seg in raw_segments]
-        if self._config.alignment == AlignmentMode.ENERGY:
-            segments = refine_word_timestamps(segments, samples, sample_rate)
-        elif self._config.alignment == AlignmentMode.FORCED:
-            assert audio_path is not None  # noqa: S101 -- guaranteed by validate_sample_inputs
-            with self._lock:
-                if self._forced_aligner is None:
-                    self._forced_aligner = Wav2Vec2ForcedAligner()
-                aligner = self._forced_aligner
-            segments = aligner.align(segments, audio_path)
         return TranscriptResult(
             text=" ".join(seg.text for seg in segments if seg.text),
             language=str(info.language),

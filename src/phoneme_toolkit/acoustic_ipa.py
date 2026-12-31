@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -10,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 
+from phoneme_toolkit import _wav2vec2
 from phoneme_toolkit._wav2vec2 import (
     WAV2VEC2_SR,
     Wav2Vec2ModelLoader,
@@ -38,13 +38,7 @@ class AcousticUnavailableError(RuntimeError):
 
 def is_acoustic_available() -> bool:
     """Return True when both `torch` and `transformers` specs are importable."""
-    try:
-        return (
-            importlib.util.find_spec("torch") is not None
-            and importlib.util.find_spec("transformers") is not None
-        )
-    except (ValueError, ModuleNotFoundError):
-        return False
+    return _wav2vec2.is_acoustic_available()
 
 
 def decode_ctc_spans(
@@ -243,10 +237,11 @@ class AcousticPhonemeRecognizer:
             install_hint=ACOUSTIC_INSTALL_HINT,
         )
 
-    def recognize(self, audio_path: Path) -> list[IpaToken]:
-        """Decode spoken IPA phones from `audio_path` aligned to exact CNN and RMS bounds."""
+    def recognize_samples(
+        self, samples: npt.NDArray[np.float32], sample_rate: int
+    ) -> list[IpaToken]:
+        """Decode spoken IPA phones from mono `samples` aligned to CNN and RMS bounds."""
         loaded = self._loader.load()
-        samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=WAV2VEC2_SR)
         duration_s = float(samples.size / sample_rate)
         predicted = self._loader.predict_ids(samples, sample_rate)
         raw = decode_ctc_spans(
@@ -258,3 +253,9 @@ class AcousticPhonemeRecognizer:
             sample_rate=sample_rate,
         )
         return align_acoustic_phones(raw, samples, sample_rate)
+
+    def recognize(self, audio_path: Path) -> list[IpaToken]:
+        """Decode spoken IPA phones from `audio_path` aligned to exact CNN and RMS bounds."""
+        self._loader.load()
+        samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=WAV2VEC2_SR)
+        return self.recognize_samples(samples, sample_rate)

@@ -297,7 +297,7 @@ def test_run_batch_decodes_audio_once_with_sample_transcriber(
         backend_calls.append(path)
         return real_decode_mono_audio(path, target_sample_rate=target_sample_rate)
 
-    monkeypatch.setattr("phoneme_toolkit.server.decode_mono_audio", _spy_server_decode)
+    monkeypatch.setattr("phoneme_toolkit.pipeline.decode_mono_audio", _spy_server_decode)
     monkeypatch.setattr(
         "phoneme_toolkit.backends.faster_whisper.decode_mono_audio", _spy_backend_decode
     )

@@ -10,8 +10,13 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 
-from phoneme_toolkit import acoustic_ipa
-from phoneme_toolkit._wav2vec2 import Wav2Vec2ModelLoader, frame_bounds_s, matches_wav2vec2_cnn
+from phoneme_toolkit import _wav2vec2
+from phoneme_toolkit._wav2vec2 import (
+    WAV2VEC2_SR,
+    Wav2Vec2ModelLoader,
+    frame_bounds_s,
+    matches_wav2vec2_cnn,
+)
 from phoneme_toolkit.alignment import clamp_round_pair
 from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.schemas import TranscriptSegment, TranscriptWord
@@ -283,7 +288,7 @@ class Wav2Vec2ForcedAligner:
         self.model_id = model_id
         self._loader = Wav2Vec2ModelLoader(
             model_id,
-            is_available=lambda: acoustic_ipa.is_acoustic_available(),
+            is_available=lambda: _wav2vec2.is_acoustic_available(),
             unavailable_error=ForcedAlignUnavailableError,
             install_hint=FORCED_ALIGN_INSTALL_HINT,
         )
@@ -366,19 +371,16 @@ class Wav2Vec2ForcedAligner:
             update={"start": out_words[0].start, "end": out_words[-1].end, "words": out_words}
         )
 
-    def align(
-        self, segments: Sequence[TranscriptSegment], audio_path: Path
+    def align_samples(
+        self,
+        segments: Sequence[TranscriptSegment],
+        samples: npt.NDArray[np.float32],
+        sample_rate: int,
     ) -> list[TranscriptSegment]:
-        """Align `segments` per Whisper segment window against 16 kHz Wav2Vec2 CTC emissions.
-
-        Raises `ForcedAlignUnavailableError` if the `acoustic` extra is missing or broken,
-        `RuntimeError` if model config or emissions are invalid, and
-        `FileNotFoundError`/`ValueError` if `audio_path` cannot be decoded.
-        """
+        """Align `segments` per Whisper segment window against pre-decoded mono `samples`."""
         self._loader.load()
         if not any(seg.words for seg in segments):
             return list(segments)
-        samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
         duration_s = float(samples.size / sample_rate)
         next_starts: list[float | None] = [None] * len(segments)
         upcoming: float | None = None
@@ -395,3 +397,18 @@ class Wav2Vec2ForcedAligner:
             result.append(aligned)
             prev_end = aligned.end
         return result
+
+    def align(
+        self, segments: Sequence[TranscriptSegment], audio_path: Path
+    ) -> list[TranscriptSegment]:
+        """Align `segments` per Whisper segment window against 16 kHz Wav2Vec2 CTC emissions.
+
+        Raises `ForcedAlignUnavailableError` if the `acoustic` extra is missing or broken,
+        `RuntimeError` if model config or emissions are invalid, and
+        `FileNotFoundError`/`ValueError` if `audio_path` cannot be decoded.
+        """
+        self._loader.load()
+        if not any(seg.words for seg in segments):
+            return list(segments)
+        samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=WAV2VEC2_SR)
+        return self.align_samples(segments, samples, sample_rate)
