@@ -43,6 +43,7 @@ let currentRawWords = [];
 let currentSessionId = null;
 let currentIpa = [];
 let syncingScroll = false;
+let isBusy = false;
 
 function setStatus(message, isError = false) {
   const bar = $("status-bar");
@@ -51,11 +52,14 @@ function setStatus(message, isError = false) {
 }
 
 function setBusy(busy) {
+  isBusy = busy;
   fileInput.disabled = busy;
   recordBtn.disabled = busy && !mediaRecorder;
   backendSelect.disabled = busy;
   modelSelect.disabled = busy;
   alignSelect.disabled = busy;
+  $("language-input").disabled = busy;
+  if (busy) dropZone.classList.remove("drag-over");
 }
 
 function formatClock(seconds) {
@@ -74,11 +78,11 @@ function drawTimeline() {
   scrollEl.scrollLeft = timeline.scrollLeft;
   syncingScroll = false;
   const now = player.currentTime();
-  if (!$("waveform-body").classList.contains("is-collapsed")) {
+  if (!$("waveform-panel").classList.contains("is-hidden") && !$("waveform-body").classList.contains("is-collapsed")) {
     renderWaveform(waveformCanvas, currentPeaks, timeline, currentBucketDurationS);
     drawOverlay(waveformCanvas, now, selection, timeline);
   }
-  if (!$("text-body").classList.contains("is-collapsed")) {
+  if (!$("text-panel").classList.contains("is-hidden") && !$("text-body").classList.contains("is-collapsed")) {
     renderTokenTrack(textCanvas, currentWords, timeline);
     drawOverlay(textCanvas, now, selection, timeline);
   }
@@ -170,9 +174,21 @@ $("toggle-ipa-btn").addEventListener("click", async () => {
 });
 
 function applySelectionInputs() {
-  const a = Number.parseFloat(selStartInput.value);
-  const b = Number.parseFloat(selEndInput.value);
-  if (Number.isFinite(a) && Number.isFinite(b) && b > a) selection.setRange(a, b, timeline.duration);
+  const rawStart = selStartInput.value.trim();
+  const rawEnd = selEndInput.value.trim();
+  if (!rawStart && !rawEnd) {
+    selection.clear();
+    return;
+  }
+  const a = Number.parseFloat(rawStart);
+  const b = Number.parseFloat(rawEnd);
+  if (Number.isFinite(a) && Number.isFinite(b) && a >= 0 && b > a) {
+    selection.setRange(a, b, timeline.duration);
+    return;
+  }
+  const active = selection.hasRange();
+  selStartInput.value = active ? selection.start.toFixed(3) : "";
+  selEndInput.value = active ? selection.end.toFixed(3) : "";
 }
 
 selStartInput.addEventListener("change", applySelectionInputs);
@@ -261,12 +277,18 @@ async function submitAudio(blob, filename) {
 
 async function toggleRecording() {
   if (mediaRecorder) { mediaRecorder.stop(); return; }
-  if (!navigator.mediaDevices?.getUserMedia) {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     setStatus("Microphone recording is not supported in this browser.", true);
     return;
   }
+  let stream = null;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    setStatus(`Microphone access denied: ${err.message}`, true);
+    return;
+  }
+  try {
     recordedChunks = [];
     const recorder = new MediaRecorder(stream);
     mediaRecorder = recorder;
@@ -294,14 +316,20 @@ async function toggleRecording() {
     recordBtn.classList.add("recording");
     setStatus("Recording from microphone. Click Stop to transcribe.");
   } catch (err) {
-    setStatus(`Microphone access denied: ${err.message}`, true);
+    stream.getTracks().forEach((t) => t.stop());
+    mediaRecorder = null;
+    setStatus(`Failed to start recorder: ${err.message}`, true);
   }
 }
 
 $("zoom-in-btn").addEventListener("click", () => timeline.zoomAround(1.5));
 $("zoom-out-btn").addEventListener("click", () => timeline.zoomAround(1 / 1.5));
 $("zoom-fit-btn").addEventListener("click", () => timeline.fitToWidth(workspace.clientWidth));
-scrollEl.addEventListener("scroll", () => { if (!syncingScroll) timeline.setScroll(scrollEl.scrollLeft); });
+scrollEl.addEventListener("scroll", () => {
+  if (!syncingScroll && Math.abs(scrollEl.scrollLeft - timeline.scrollLeft) >= 0.5) {
+    timeline.setScroll(scrollEl.scrollLeft);
+  }
+});
 workspace.addEventListener("wheel", (e) => {
   if (timeline.duration <= 0) return;
   if (e.ctrlKey || e.metaKey) {
@@ -324,6 +352,7 @@ for (const btn of document.querySelectorAll("[data-panel]")) {
     const panel = $(btn.dataset.panel);
     const hidden = panel.classList.toggle("is-hidden");
     btn.classList.toggle("is-active", !hidden);
+    btn.setAttribute("aria-pressed", String(!hidden));
     drawTimeline();
   });
 }
@@ -333,17 +362,21 @@ new ResizeObserver(() => {
 
 fileInput.addEventListener("change", () => {
   const file = fileInput.files?.[0];
-  if (file) submitAudio(file, file.name);
+  if (file && !isBusy) submitAudio(file, file.name);
   fileInput.value = "";
 });
 recordBtn.addEventListener("click", toggleRecording);
 for (const ev of ["dragenter", "dragover"]) {
-  dropZone.addEventListener(ev, (e) => { e.preventDefault(); dropZone.classList.add("drag-over"); });
+  dropZone.addEventListener(ev, (e) => {
+    e.preventDefault();
+    if (!isBusy) dropZone.classList.add("drag-over");
+  });
 }
 for (const ev of ["dragleave", "drop"]) {
   dropZone.addEventListener(ev, (e) => { e.preventDefault(); dropZone.classList.remove("drag-over"); });
 }
 dropZone.addEventListener("drop", (e) => {
+  if (isBusy) return;
   const file = e.dataTransfer?.files?.[0];
   if (file) submitAudio(file, file.name);
 });

@@ -1,11 +1,15 @@
 """Core tests verifying timeline panel assets and waveform alignment invariants."""
 
 import io
+import json
 import math
+import shutil
 import struct
+import subprocess
 import wave
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from phoneme_toolkit.schemas import (
@@ -60,6 +64,38 @@ def test_timeline_static_assets_and_panel_markup() -> None:
         for module in ("timeline.js", "waveform_panel.js", "text_panel.js", "ruler.js"):
             res = client.get(f"/static/js/{module}")
             assert res.status_code == 200 and len(res.text) > 50
+        assert 'aria-label="Zoom out"' in html and 'aria-label="Zoom in"' in html
+        assert 'id="toggle-waveform-btn"' in html and 'aria-pressed="true"' in html
+        assert 'id="file-input" class="sr-only"' in html
+
+
+def test_timeline_and_player_js_helpers() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    js_dir = Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js"
+    tl_url = (js_dir / "timeline.js").as_uri()
+    pl_url = (js_dir / "player.js").as_uri()
+    script = (
+        "import assert from 'node:assert/strict'; "
+        f"import {{ TimelineState, formatTick }} from {json.dumps(tl_url)}; "
+        f"import {{ PlaybackController }} from {json.dumps(pl_url)}; "
+        "assert.equal(formatTick(2, 1), '2s'); "
+        "const tl = new TimelineState(); tl.setDuration(10, 100); tl.zoomAround(2); "
+        "assert.equal(tl.setScroll(20), true); assert.equal(tl.setScroll(20), false); "
+        "const listeners = {}; let plays = 0; "
+        "const audio = { paused: false, currentTime: 9.9, "
+        "addEventListener(k, fn) { listeners[k] = fn; }, "
+        "play() { plays += 1; return Promise.resolve(); }, pause() { this.paused = true; } }; "
+        "const sel = { start: 8, end: 10, loop: true, hasRange: () => true, subscribe() {} }; "
+        "const ctrl = new PlaybackController(audio, tl, sel, () => {}); "
+        "ctrl._stopAt = 10; listeners.ended(); "
+        "assert.equal(plays, 1); assert.equal(audio.currentTime, 8);"
+    )
+    res = subprocess.run(  # noqa: S603 -- fixed local node test invocation
+        [node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False
+    )
+    assert res.returncode == 0, res.stderr
 
 
 def test_waveform_duration_and_normalized_peaks_align() -> None:

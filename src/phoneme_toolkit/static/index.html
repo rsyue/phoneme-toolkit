@@ -24,7 +24,7 @@
         <p class="upload-copy">Drag an audio file here, browse from disk, or record from your microphone.</p>
         <div class="upload-actions">
           <label class="btn btn-primary" for="file-input">Browse Audio</label>
-          <input id="file-input" type="file" accept="audio/*" hidden />
+          <input id="file-input" class="sr-only" type="file" accept="audio/*" />
           <button id="record-btn" class="btn btn-record" type="button">Record</button>
           <span id="record-timer" class="timer" hidden>00:00</span>
         </div>
@@ -43,12 +43,12 @@
             <button id="clear-sel-btn" class="btn btn-sm" type="button" disabled>Clear</button>
           </div>
           <div class="toolbar-group">
-            <button id="zoom-out-btn" class="btn btn-sm" type="button" title="Zoom out">−</button>
-            <button id="zoom-in-btn" class="btn btn-sm" type="button" title="Zoom in">+</button>
+            <button id="zoom-out-btn" class="btn btn-sm" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+            <button id="zoom-in-btn" class="btn btn-sm" type="button" title="Zoom in" aria-label="Zoom in">+</button>
             <button id="zoom-fit-btn" class="btn btn-sm" type="button" title="Fit entire clip">Fit</button>
             <span id="zoom-readout" class="readout">100 px/s</span>
-            <button id="toggle-waveform-btn" class="btn btn-sm is-active" type="button" data-panel="waveform-panel">Waveform</button>
-            <button id="toggle-text-btn" class="btn btn-sm is-active" type="button" data-panel="text-panel">Transcript</button>
+            <button id="toggle-waveform-btn" class="btn btn-sm is-active" type="button" data-panel="waveform-panel" aria-pressed="true">Waveform</button>
+            <button id="toggle-text-btn" class="btn btn-sm is-active" type="button" data-panel="text-panel" aria-pressed="true">Transcript</button>
             <button id="toggle-ipa-btn" class="btn btn-sm" type="button" aria-pressed="false">IPA</button>
           </div>
         </div>

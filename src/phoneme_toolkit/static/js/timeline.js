@@ -14,15 +14,15 @@ export function formatTick(sec, step) {
   const rem = safe - mins * 60;
   if (step < 0.1) return mins > 0 ? `${mins}:${rem.toFixed(3).padStart(6, "0")}` : `${(safe * 1000).toFixed(0)}ms`;
   if (step < 1) return mins > 0 ? `${mins}:${rem.toFixed(2).padStart(5, "0")}` : `${safe.toFixed(2)}s`;
-  return mins > 0 ? `${mins}:${String(Math.floor(rem)).padStart(2, "0")}` : `${safe.toFixed(step >= 1 ? 0 : 1)}s`;
+  return mins > 0 ? `${mins}:${String(Math.floor(rem)).padStart(2, "0")}` : `${safe.toFixed(0)}s`;
 }
 
 export function sizeCanvas(canvas, cssHeight) {
   const dpr = window.devicePixelRatio || 1;
   const width = Math.max(1, Math.floor(canvas.clientWidth || canvas.parentElement?.clientWidth || 1));
   const height = Math.max(1, Math.floor(cssHeight));
-  const targetW = Math.floor(width * dpr);
-  const targetH = Math.floor(height * dpr);
+  const targetW = Math.round(width * dpr);
+  const targetH = Math.round(height * dpr);
   if (canvas.width !== targetW || canvas.height !== targetH) {
     canvas.width = targetW;
     canvas.height = targetH;
@@ -100,7 +100,9 @@ export class TimelineState {
     if (clamped !== this.scrollLeft) {
       this.scrollLeft = clamped;
       this._emit();
+      return true;
     }
+    return false;
   }
 
   zoomAround(factor, anchorViewportX = this.viewportWidth / 2) {
