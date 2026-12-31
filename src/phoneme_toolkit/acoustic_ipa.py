@@ -109,7 +109,7 @@ def decode_ctc_spans(
 def _time_to_frame(time_s: float, hop_s: float, num_frames: int) -> int:
     if math.isnan(time_s) or time_s <= 0.0:
         return 0
-    if math.isinf(time_s):
+    if math.isinf(time_s) or time_s >= num_frames * hop_s:
         return num_frames - 1
     return max(0, min(num_frames - 1, int(time_s / hop_s)))
 

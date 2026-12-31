@@ -38,6 +38,7 @@ class SampleTranscriber(Protocol):
         *,
         language: str | None = None,
         audio_path: Path | None = None,
+        vad_filter: bool | None = None,
     ) -> TranscriptResult:
         """Transcribe 16 kHz mono `samples`; pass `audio_path` when `alignment='forced'`."""
         ...

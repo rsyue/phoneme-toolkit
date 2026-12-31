@@ -327,12 +327,17 @@ def _run_batch(
     language: str | None,
     alignment: AlignmentMode = AlignmentMode.ENERGY,
     forced_aligner: ForcedAlignerLike | None = None,
+    vad_filter: bool = True,
 ) -> TranscribeResponse:
     samples, sample_rate = decode_mono_audio(session.path, target_sample_rate=16000)
     waveform = extract_waveform_from_samples(samples, sample_rate)
     if isinstance(transcriber, SampleTranscriber):
         transcript = transcriber.transcribe_samples(
-            samples, sample_rate, language=language, audio_path=session.path
+            samples,
+            sample_rate,
+            language=language,
+            audio_path=session.path,
+            vad_filter=vad_filter,
         )
     else:
         transcript = transcriber.transcribe(session.path, language=language)
@@ -440,18 +445,23 @@ def _register_routes(
         _reject_oversized_content_length(request, max_upload_bytes)
         normalized_lang = (language or "").strip() or None
         session = await _stream_upload_to_store(audio, store, max_upload_bytes)
-        # Keep cached transcribers alignment-neutral so switching alignment mode reuses Whisper weights.
+        # Keep cached transcribers alignment- and VAD-neutral so weights are reused across modes.
         config = TranscriptionConfig(
             model_size=model_size,
             backend=backend,
             alignment=AlignmentMode.NONE,
-            vad_filter=vad_filter,
         )
         succeeded = False
         try:
             transcriber = await run_in_threadpool(get_transcriber, config)
             result = await run_in_threadpool(
-                _run_batch, transcriber, session, normalized_lang, alignment, forced_aligner
+                _run_batch,
+                transcriber,
+                session,
+                normalized_lang,
+                alignment,
+                forced_aligner,
+                vad_filter,
             )
             succeeded = True
             return result
@@ -491,7 +501,7 @@ def create_app(
         raise ValueError(f"max_upload_bytes must be positive, got {max_upload_bytes}")
     factory: TranscriberFactory = transcriber_factory or create_transcriber
     store = AudioSessionStore()
-    cache: dict[tuple[BackendName, WhisperModelSize, str, str, bool], TranscriberLike] = {}
+    cache: dict[tuple[BackendName, WhisperModelSize, str, str], TranscriberLike] = {}
     cache_lock = threading.Lock()
 
     def get_transcriber(config: TranscriptionConfig) -> TranscriberLike:
@@ -500,7 +510,6 @@ def create_app(
             config.model_size,
             config.device,
             config.compute_type,
-            config.vad_filter,
         )
         with cache_lock:
             if key not in cache:

@@ -24,7 +24,14 @@ FORCED_ALIGN_INSTALL_HINT = (
 )
 _MAX_DP_CELLS = 50_000_000
 _SEGMENT_PAD_S = 0.25
+_MIN_SEGMENT_WINDOW_S = 0.05
+_MIN_WAV2VEC2_SAMPLES = 400
+_MAX_SEGMENT_SAMPLES = 60 * 16000
 LogProbArray = npt.NDArray[np.float64] | npt.NDArray[np.float32]
+
+
+class _AlignmentBudgetError(ValueError):
+    """Raised when the Viterbi CTC trellis exceeds the frame/state cell budget."""
 
 
 class ForcedAlignUnavailableError(RuntimeError):
@@ -57,7 +64,7 @@ def _validate_ctc_inputs(
     if num_frames < needed:
         raise ValueError(f"log_probs has {num_frames} frames, fewer than the {needed} required.")
     if num_frames * (2 * len(token_ids) + 1) > _MAX_DP_CELLS:
-        raise ValueError("Alignment trellis exceeds maximum frame/state budget.")
+        raise _AlignmentBudgetError("Alignment trellis exceeds maximum frame/state budget.")
     return probs
 
 
@@ -157,7 +164,7 @@ def _tokenize_words(
     return token_ids, word_slices
 
 
-def _floor_4(value: float) -> float:
+def _floor_tenth_ms(value: float) -> float:
     return math.floor(round(value * 1e4, 9)) / 1e4
 
 
@@ -173,13 +180,25 @@ def _rebuild_segments(
             seg_prev = seg_words[-1].end
             upd = {"start": seg_words[0].start, "end": seg_prev, "words": seg_words}
         else:
-            cap = _floor_4(
+            cap = _floor_tenth_ms(
                 aligned_words[cursor].start if cursor < len(aligned_words) else duration_s
             )
             s, seg_prev = clamp_round_pair(seg.start, seg.end, seg_prev, max(seg_prev, cap))
             upd = {"start": s, "end": seg_prev}
         result.append(seg.model_copy(update=upd))
     return result
+
+
+def _check_token_ids_and_budget(num_frames: int, vocab_size: int, token_ids: Sequence[int]) -> bool:
+    for tid in token_ids:
+        if not (0 <= tid < vocab_size):
+            raise ValueError(f"token id {tid} is out of range for vocab size {vocab_size}")
+    if num_frames < _min_ctc_frames(token_ids):
+        logger.warning("Skipping forced alignment: fewer emission frames than required.")
+        return False
+    if num_frames * (2 * len(token_ids) + 1) > _MAX_DP_CELLS:
+        raise _AlignmentBudgetError("Alignment trellis exceeds maximum frame/state budget.")
+    return True
 
 
 def align_words_from_emissions(
@@ -210,19 +229,16 @@ def align_words_from_emissions(
     if not token_ids:
         return list(segments)
     probs = _validate_ctc_inputs(log_probs, [], blank_id)
-    if probs.shape[0] < _min_ctc_frames(token_ids):
-        logger.warning("Skipping forced alignment: fewer emission frames than required.")
+    if not _check_token_ids_and_budget(probs.shape[0], probs.shape[1], token_ids):
         return list(segments)
-    if probs.shape[0] * (2 * len(token_ids) + 1) > _MAX_DP_CELLS:
-        raise ValueError("Alignment trellis exceeds maximum frame/state budget.")
     spans = _viterbi_ctc_align_validated(probs, token_ids, blank_id)
     frame_s = duration_s / probs.shape[0]
-    limits, upcoming = [_floor_4(duration_s)] * len(flat_words), _floor_4(duration_s)
+    limits, upcoming = [_floor_tenth_ms(duration_s)] * len(flat_words), _floor_tenth_ms(duration_s)
     for idx in range(len(flat_words) - 1, -1, -1):
         limits[idx] = upcoming
         slc = word_slices[idx]
         if slc is not None:
-            upcoming = _floor_4(spans[slc[0]][0] * frame_s)
+            upcoming = _floor_tenth_ms(spans[slc[0]][0] * frame_s)
     aligned_words: list[TranscriptWord] = []
     prev_end = 0.0
     for idx, (word, slc) in enumerate(zip(flat_words, word_slices, strict=True)):
@@ -240,6 +256,20 @@ def align_words_from_emissions(
     return _rebuild_segments(segments, aligned_words, duration_s)
 
 
+def _clamp_segment_words(
+    seg: TranscriptSegment, prev_end: float, duration_s: float
+) -> TranscriptSegment:
+    out_words: list[TranscriptWord] = []
+    cursor_end = prev_end
+    for w in seg.words:
+        s, e = clamp_round_pair(w.start, w.end, cursor_end, duration_s)
+        out_words.append(w.model_copy(update={"start": s, "end": e}))
+        cursor_end = e
+    return seg.model_copy(
+        update={"start": out_words[0].start, "end": out_words[-1].end, "words": out_words}
+    )
+
+
 class Wav2Vec2ForcedAligner:
     """Thread-safe lazy Wav2Vec2 CTC forced aligner (`facebook/wav2vec2-base-960h` default)."""
 
@@ -247,7 +277,7 @@ class Wav2Vec2ForcedAligner:
         self.model_id = model_id
         self._loader = Wav2Vec2ModelLoader(
             model_id,
-            is_available=acoustic_ipa.is_acoustic_available,
+            is_available=lambda: acoustic_ipa.is_acoustic_available(),
             unavailable_error=ForcedAlignUnavailableError,
             install_hint=FORCED_ALIGN_INSTALL_HINT,
         )
@@ -259,16 +289,28 @@ class Wav2Vec2ForcedAligner:
         sample_rate: int,
         duration_s: float,
         prev_end: float,
+        next_start: float | None,
     ) -> TranscriptSegment:
         if not seg.words:
-            s, e = clamp_round_pair(seg.start, seg.end, prev_end, duration_s)
+            cap = duration_s if next_start is None else min(duration_s, max(prev_end, next_start))
+            s, e = clamp_round_pair(seg.start, seg.end, prev_end, cap)
             return seg.model_copy(update={"start": s, "end": e})
-        win_start = max(prev_end, seg.words[0].start - _SEGMENT_PAD_S)
-        win_end = min(duration_s, max(seg.words[-1].end + _SEGMENT_PAD_S, win_start + 0.05))
-        i0 = max(0, int(win_start * sample_rate))
-        i1 = min(samples.size, max(i0 + 1, int(math.ceil(win_end * sample_rate))))
+        seg_lo = min(w.start for w in seg.words)
+        seg_hi = max(w.end for w in seg.words)
+        win_start = min(duration_s, max(0.0, seg_lo - _SEGMENT_PAD_S))
+        win_end = min(duration_s, max(seg_hi + _SEGMENT_PAD_S, win_start + _MIN_SEGMENT_WINDOW_S))
+        i0 = max(0, min(samples.size, int(win_start * sample_rate)))
+        i1 = min(samples.size, max(i0, int(math.ceil(win_end * sample_rate))))
+        win_samples = i1 - i0
+        if win_samples < _MIN_WAV2VEC2_SAMPLES or win_samples > _MAX_SEGMENT_SAMPLES:
+            logger.warning(
+                "Skipping forced alignment for segment %s: window size %d samples out of bounds.",
+                seg.id,
+                win_samples,
+            )
+            return _clamp_segment_words(seg, prev_end, duration_s)
         actual_start = i0 / sample_rate
-        actual_dur = (i1 - i0) / sample_rate
+        actual_dur = win_samples / sample_rate
         shifted_words = [
             w.model_copy(
                 update={
@@ -286,12 +328,13 @@ class Wav2Vec2ForcedAligner:
             aligned_local = align_words_from_emissions(
                 [shifted_seg], log_probs, loaded.vocab, actual_dur, blank_id=loaded.blank_id
             )[0]
+        except _AlignmentBudgetError as err:
+            logger.warning("Skipping forced alignment for segment %s: %s", seg.id, err)
+            aligned_local = shifted_seg
         except ValueError as err:
-            if "fewer than" in str(err) or "budget" in str(err):
-                logger.warning("Skipping forced alignment for segment %s: %s", seg.id, err)
-                aligned_local = shifted_seg
-            else:
-                raise
+            raise RuntimeError(
+                f"Forced alignment model failure on segment {seg.id}: {err}"
+            ) from err
         out_words: list[TranscriptWord] = []
         cursor_end = prev_end
         for w in aligned_local.words:
@@ -310,7 +353,7 @@ class Wav2Vec2ForcedAligner:
         """Align `segments` per Whisper segment window against 16 kHz Wav2Vec2 CTC emissions.
 
         Raises `ForcedAlignUnavailableError` if the `acoustic` extra is missing or broken,
-        `RuntimeError` if the model config lacks a CTC blank/pad token ID, and
+        `RuntimeError` if model config or emissions are invalid, and
         `FileNotFoundError`/`ValueError` if `audio_path` cannot be decoded.
         """
         self._loader.load()
@@ -318,10 +361,18 @@ class Wav2Vec2ForcedAligner:
             return list(segments)
         samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=16000)
         duration_s = float(samples.size / sample_rate)
+        next_starts: list[float | None] = [None] * len(segments)
+        upcoming: float | None = None
+        for idx in range(len(segments) - 1, -1, -1):
+            next_starts[idx] = upcoming
+            if segments[idx].words:
+                upcoming = min(w.start for w in segments[idx].words)
         result: list[TranscriptSegment] = []
         prev_end = 0.0
-        for seg in segments:
-            aligned = self._align_segment_window(seg, samples, sample_rate, duration_s, prev_end)
+        for idx, seg in enumerate(segments):
+            aligned = self._align_segment_window(
+                seg, samples, sample_rate, duration_s, prev_end, next_starts[idx]
+            )
             result.append(aligned)
             prev_end = aligned.end
         return result

@@ -85,16 +85,18 @@ class WhisperTranscriber:
         *,
         language: str | None = None,
         audio_path: Path | None = None,
+        vad_filter: bool | None = None,
     ) -> TranscriptResult:
         """Transcribe pre-decoded 16 kHz mono samples; pass `audio_path` when `alignment='forced'`."""
         validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
         selected_language = self._config.language if language is None else language
+        use_vad = self._config.vad_filter if vad_filter is None else vad_filter
         raw_segments, info = self._get_model().transcribe(
             samples,
             word_timestamps=True,
             language=selected_language,
-            vad_filter=self._config.vad_filter,
-            vad_parameters={"min_silence_duration_ms": 250} if self._config.vad_filter else None,
+            vad_filter=use_vad,
+            vad_parameters={"min_silence_duration_ms": 250} if use_vad else None,
         )
         segments = [_convert_segment(seg) for seg in raw_segments]
         if self._config.alignment == AlignmentMode.ENERGY:

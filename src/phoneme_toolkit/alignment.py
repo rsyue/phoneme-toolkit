@@ -53,6 +53,9 @@ def compute_rms_envelope(
     """Compute a short-frame RMS energy envelope for 1D mono `samples`.
 
     Returns `(rms, hop_s)` where `hop_s` is the actual step size rounded to whole samples.
+    Includes one trailing frame when samples extend past the last full window.
+    Raises `ValueError` for invalid dimensions, non-positive rates/windows,
+    `hop_ms > frame_ms`, or non-finite samples.
     """
     if sample_rate <= 0:
         raise ValueError(f"sample_rate must be positive, got {sample_rate}")
@@ -62,8 +65,8 @@ def compute_rms_envelope(
         raise ValueError("samples must contain only finite floating-point values")
     if not math.isfinite(frame_ms) or frame_ms <= 0.0:
         raise ValueError(f"frame_ms must be finite and positive, got {frame_ms}")
-    if not math.isfinite(hop_ms) or hop_ms <= 0.0:
-        raise ValueError(f"hop_ms must be finite and positive, got {hop_ms}")
+    if not math.isfinite(hop_ms) or not (0.0 < hop_ms <= frame_ms):
+        raise ValueError(f"hop_ms must satisfy 0 < hop_ms <= frame_ms, got {hop_ms}")
     frame_len = max(1, round(sample_rate * frame_ms / 1000.0))
     hop_len = max(1, round(sample_rate * hop_ms / 1000.0))
     hop_s = hop_len / sample_rate
@@ -73,7 +76,8 @@ def compute_rms_envelope(
         val = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
         return np.array([val], dtype=np.float32), hop_s
     count = 1 + (samples.size - frame_len) // hop_len
-    has_tail = (samples.size - frame_len) % hop_len != 0
+    tail_start = count * hop_len
+    has_tail = tail_start < samples.size
     rms = np.empty(count + (1 if has_tail else 0), dtype=np.float32)
     block_frames = 4096
     for base in range(0, count, block_frames):
@@ -86,7 +90,7 @@ def compute_rms_envelope(
         means = (prefix[starts + frame_len] - prefix[starts]) / frame_len
         rms[base : base + n_frames] = np.sqrt(np.maximum(0.0, means)).astype(np.float32)
     if has_tail:
-        tail = samples[count * hop_len :]
+        tail = samples[tail_start:]
         rms[count] = float(np.sqrt(np.mean(np.square(tail, dtype=np.float64))))
     return rms, hop_s
 
@@ -97,10 +101,11 @@ def clamp_round_pair(
     """Clamp `(start, end)` monotonically to `[prev_end, max_end]` at `0.1 ms` precision.
 
     Non-finite `start` falls back to `prev_end` and non-finite `end` falls back to `max_end`.
-    Rounds by `1e4` before `ceil`/`floor` to eliminate IEEE 754 representation drift.
+    Scales by `1e4` and rounds to 9 decimal places before `ceil`/`floor` (then divides by `1e4`)
+    to eliminate IEEE 754 representation drift.
     """
-    s_raw = start if math.isfinite(start) else prev_end
-    e_raw = end if math.isfinite(end) else max_end
+    s_raw = max(prev_end, min(max_end, start)) if math.isfinite(start) else prev_end
+    e_raw = max(prev_end, min(max_end, end)) if math.isfinite(end) else max_end
     safe_start = max(prev_end, min(max_end, math.ceil(round(s_raw * 1e4, 9)) / 1e4))
     safe_end = max(safe_start, min(max_end, math.floor(round(e_raw * 1e4, 9)) / 1e4))
     return safe_start, safe_end
@@ -112,13 +117,13 @@ def compute_activity_mask(
     """Return a boolean mask marking RMS frames that contain active speech energy."""
     if rms.size == 0:
         return np.zeros(0, dtype=np.bool_)
+    noise_floor = float(np.percentile(rms, 15))
     peak = float(np.percentile(rms, 98))
-    if peak <= 1e-6:
+    if peak <= 1e-6 or peak <= noise_floor * 2.0:
         # Sparse long clips can have <2% speech frames; fall back to the clip maximum.
         peak = float(rms.max())
     if peak <= 1e-6:
         return np.zeros(rms.size, dtype=np.bool_)
-    noise_floor = float(np.percentile(rms, 15))
     raw_threshold = max(peak * params.silence_ratio, noise_floor * 2.0, 1e-5)
     threshold = min(peak * 0.35, raw_threshold)
     return np.asarray(rms >= threshold, dtype=np.bool_)

@@ -127,7 +127,7 @@ def test_upload_validation_sanitization_and_store_cleanup() -> None:
         assert res.status_code == 200
         assert res.json()["filename"] == "clip.wav"
         assert seen[-1].called and seen[-1].last_language is None
-        assert seen[-1]._config.vad_filter is False
+        assert len(seen) == 1
 
 
 def _make_captured_store(mp: pytest.MonkeyPatch) -> list[AudioSessionStore]:

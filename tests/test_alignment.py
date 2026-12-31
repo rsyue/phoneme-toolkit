@@ -108,16 +108,20 @@ def test_alignment_hardening_midpoint_sparse_tail_and_nonfinite() -> None:
     out = refine_word_timestamps([seg], samples, 16000)[0].words
     assert out[0].end <= out[1].start and out[1].end <= 1.0
     assert clamp_round_pair(float("nan"), float("inf"), 0.1, 0.9) == (0.1, 0.9)
+    assert clamp_round_pair(1e308, 1e308, 0.0, 1.0) == (1.0, 1.0)
 
-    # Sparse clip (<2% active frames) falls back from p98 to rms.max().
-    sparse = _burst_signal([(5.0, 5.05)], duration_s=10.0)
+    # Sparse clip (<2% active frames) falls back from p98 to rms.max(), even with quiet room tone.
+    sparse = _burst_signal([(5.0, 5.05)], duration_s=10.0) + np.float32(1e-4)
     rms, _ = compute_rms_envelope(sparse, 16000)
-    assert bool(compute_activity_mask(rms, AlignmentParams()).any())
+    mask = compute_activity_mask(rms, AlignmentParams())
+    assert bool(mask.any()) and not bool(mask.all())
 
     # Trailing tail samples beyond the last full frame produce one extra frame.
     odd = np.ones(160 + 20, dtype=np.float32)
     rms_odd, _ = compute_rms_envelope(odd, 16000, frame_ms=10.0, hop_ms=5.0)
     assert rms_odd.size == 2 and float(rms_odd[-1]) == pytest.approx(1.0)
 
+    with pytest.raises(ValueError, match="hop_ms"):
+        compute_rms_envelope(odd, 16000, frame_ms=10.0, hop_ms=20.0)
     with pytest.raises(ValueError, match="finite"):
         compute_rms_envelope(np.array([0.0, float("nan")], dtype=np.float32), 16000)

@@ -105,11 +105,13 @@ class OpenAIWhisperTranscriber:
         *,
         language: str | None = None,
         audio_path: Path | None = None,
+        vad_filter: bool | None = None,
     ) -> TranscriptResult:
         """Transcribe pre-decoded 16 kHz mono samples; pass `audio_path` when `alignment='forced'`."""
         validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
         model = self._get_model()
-        if self._config.vad_filter:
+        use_vad = self._config.vad_filter if vad_filter is None else vad_filter
+        if use_vad:
             logger.warning(
                 "vad_filter=True is ignored by the openai-whisper backend (alignment=%s).",
                 self._config.alignment.value,
