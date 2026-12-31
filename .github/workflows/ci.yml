@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   ci-matrix:
     runs-on: ubuntu-latest
@@ -11,24 +14,30 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13"]
+    env:
+      PYTHON_VERSION: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-          cache-dependency-path: "uv.lock"
-      - run: uv python install ${{ matrix.python-version }}
-      - run: uv sync --locked --python ${{ matrix.python-version }}
-      - run: uv run --python ${{ matrix.python-version }} ci-all
+          cache-dependency-glob: "uv.lock"
+          cache-suffix: python-${{ matrix.python-version }}
+      - run: uv python install "$PYTHON_VERSION"
+      - run: uv sync --locked --python "$PYTHON_VERSION"
+      - run: uv run --python "$PYTHON_VERSION" ci-all
 
   ci:
     needs: [ci-matrix]
     if: always()
+    permissions: {}
     runs-on: ubuntu-latest
     steps:
       - name: Verify Python matrix succeeded
+        env:
+          MATRIX_RESULT: ${{ needs.ci-matrix.result }}
         run: |
-          if [ "${{ needs.ci-matrix.result }}" != "success" ]; then
-            echo "CI matrix result: ${{ needs.ci-matrix.result }}"
+          if [ "$MATRIX_RESULT" != "success" ]; then
+            echo "CI matrix result: $MATRIX_RESULT"
             exit 1
           fi

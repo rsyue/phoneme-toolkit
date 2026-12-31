@@ -25,7 +25,7 @@ This initial `0.1.0` release ships as a local diagnostic studio and CLI for insp
 
 ## Quickstart
 
-Run locally with [`uv`](https://docs.astral.sh/uv/):
+This project uses [`uv`](https://docs.astral.sh/uv/) for Python environment and dependency management. If you don't have `uv` installed yet, install it first (`curl -LsSf https://astral.sh/uv/install.sh | sh` on macOS/Linux, or see [other install options](https://docs.astral.sh/uv/getting-started/installation/)) and then run:
 
 ```bash
 uv sync
