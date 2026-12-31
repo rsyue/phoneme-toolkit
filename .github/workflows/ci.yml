@@ -5,13 +5,30 @@ on:
   pull_request:
 
 jobs:
-  ci:
+  ci-matrix:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
           cache-dependency-path: "uv.lock"
-      - run: uv sync --locked
-      - run: uv run ci-all
+      - run: uv python install ${{ matrix.python-version }}
+      - run: uv sync --locked --python ${{ matrix.python-version }}
+      - run: uv run --python ${{ matrix.python-version }} ci-all
+
+  ci:
+    needs: [ci-matrix]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Python matrix succeeded
+        run: |
+          if [ "${{ needs.ci-matrix.result }}" != "success" ]; then
+            echo "CI matrix result: ${{ needs.ci-matrix.result }}"
+            exit 1
+          fi

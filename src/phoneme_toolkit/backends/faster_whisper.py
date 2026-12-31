@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Protocol
 
 from faster_whisper import WhisperModel
 
@@ -32,7 +33,50 @@ from phoneme_toolkit.schemas import (
 logger = logging.getLogger(__name__)
 
 
-def _convert_segment(raw: Any) -> TranscriptSegment:  # noqa: ANN401 -- untyped faster-whisper segment
+class _RawWordLike(Protocol):
+    @property
+    def word(self) -> object: ...
+    @property
+    def start(self) -> float: ...
+    @property
+    def end(self) -> float: ...
+    @property
+    def probability(self) -> float: ...
+
+
+class _RawSegmentLike(Protocol):
+    @property
+    def id(self) -> int: ...
+    @property
+    def start(self) -> float: ...
+    @property
+    def end(self) -> float: ...
+    @property
+    def text(self) -> object: ...
+    @property
+    def words(self) -> Iterable[_RawWordLike] | None: ...
+
+
+class _RawInfoLike(Protocol):
+    @property
+    def language(self) -> object: ...
+    @property
+    def language_probability(self) -> float: ...
+
+
+class _FasterWhisperModelLike(Protocol):
+    def transcribe(
+        self,
+        audio: npt.NDArray[np.float32],
+        *,
+        word_timestamps: bool,
+        language: str | None,
+        vad_filter: bool,
+        vad_parameters: dict[str, int] | None,
+    ) -> tuple[Iterable[_RawSegmentLike], _RawInfoLike]: ...
+
+
+def _convert_segment(raw: _RawSegmentLike) -> TranscriptSegment:
     words: list[TranscriptWord] = []
     for w in raw.words or ():
         w_start, w_end = clamp_time_span(w.start, w.end)
@@ -61,14 +105,14 @@ class WhisperTranscriber:
         self,
         config: TranscriptionConfig | None = None,
         *,
-        model: Any | None = None,  # noqa: ANN401 -- untyped faster-whisper model or test double
+        model: _FasterWhisperModelLike | None = None,
         forced_aligner: ForcedAlignerLike | None = None,
     ) -> None:
         self._config = config or TranscriptionConfig()
         self._model = model
         self._forced_aligner: ForcedAlignerLike | None = forced_aligner
 
-    def _get_model(self) -> Any:  # noqa: ANN401 -- untyped faster-whisper model instance
+    def _get_model(self) -> _FasterWhisperModelLike:
         if self._model is None:
             logger.info("Loading faster-whisper model %s", self._config.model_size.value)
             self._model = WhisperModel(
