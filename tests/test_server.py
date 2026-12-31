@@ -4,8 +4,10 @@ import io
 import wave
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from phoneme_toolkit.backends import BackendUnavailableError
 from phoneme_toolkit.schemas import (
     TranscriptionConfig,
     TranscriptResult,
@@ -117,3 +119,70 @@ def test_upload_validation_sanitization_and_store_cleanup() -> None:
         assert res.status_code == 200
         assert res.json()["filename"] == "clip.wav"
         assert seen[-1].last_language is None
+
+
+def test_failed_upload_cleanup_media_types_and_size_cap() -> None:
+    with pytest.raises(ValueError, match="positive"):
+        create_app(max_upload_bytes=0)
+
+    store_ref: list[AudioSessionStore] = []
+    orig_init = AudioSessionStore.__init__
+
+    def _capture_init(self: AudioSessionStore) -> None:
+        orig_init(self)
+        store_ref.append(self)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(AudioSessionStore, "__init__", _capture_init)
+        with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as client:
+            bad = client.post(
+                "/api/transcribe",
+                files={"audio": ("bad.wav", b"not-audio", "text/html")},
+            )
+            assert bad.status_code == 400
+            assert list(store_ref[-1]._root.iterdir()) == []
+
+            ok = client.post(
+                "/api/transcribe",
+                files={"audio": ("spoof.bin", _make_wav_bytes(), "text/html")},
+            )
+            assert ok.status_code == 200
+            audio_res = client.get(f"/api/audio/{ok.json()['session_id']}")
+            assert audio_res.headers["content-type"].startswith("application/octet-stream")
+            assert audio_res.headers["x-content-type-options"] == "nosniff"
+
+            ok_wav = client.post(
+                "/api/transcribe",
+                files={"audio": ("safe.wav", _make_wav_bytes(), "image/svg+xml")},
+            )
+            assert ok_wav.status_code == 200
+            wav_res = client.get(
+                f"/api/audio/{ok_wav.json()['session_id']}", headers={"Range": "bytes=0-15"}
+            )
+            assert wav_res.status_code == 206
+            assert wav_res.headers["content-type"].startswith("audio/wav")
+            assert wav_res.headers["x-content-type-options"] == "nosniff"
+
+        with TestClient(
+            create_app(transcriber_factory=_FakeTranscriber, max_upload_bytes=128)
+        ) as client:
+            oversized = client.post(
+                "/api/transcribe",
+                files={"audio": ("big.wav", _make_wav_bytes(), "audio/wav")},
+            )
+            assert oversized.status_code == 413
+            assert list(store_ref[-1]._root.iterdir()) == []
+
+    def _unavailable(_config: TranscriptionConfig) -> _FakeTranscriber:
+        raise BackendUnavailableError("missing backend")
+
+    with pytest.MonkeyPatch.context() as mp:
+        store_ref.clear()
+        mp.setattr(AudioSessionStore, "__init__", _capture_init)
+        with TestClient(create_app(transcriber_factory=_unavailable)) as client:
+            res = client.post(
+                "/api/transcribe",
+                files={"audio": ("ok.wav", _make_wav_bytes(), "audio/wav")},
+            )
+            assert res.status_code == 501
+            assert list(store_ref[-1]._root.iterdir()) == []

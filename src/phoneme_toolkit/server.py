@@ -48,8 +48,74 @@ from phoneme_toolkit.schemas import (
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
+DEFAULT_MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
 _SAFE_SUFFIX_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_SUFFIX_MEDIA_TYPES: dict[str, str] = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".webm": "audio/webm",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".aif": "audio/aiff",
+    ".aiff": "audio/aiff",
+}
+_ALLOWED_AUDIO_MEDIA_TYPES = frozenset(
+    {
+        *_SUFFIX_MEDIA_TYPES.values(),
+        "audio/x-wav",
+        "audio/wave",
+        "audio/x-m4a",
+        "audio/mp4",
+        "audio/x-flac",
+        "audio/x-aiff",
+        "audio/webm",
+        "video/webm",
+    }
+)
+
+
+def _resolve_media_type(raw_name: str, suffix: str, content_type: str | None) -> str:
+    """Return an allowlisted audio MIME type, never echoing untrusted headers."""
+    if suffix in _SUFFIX_MEDIA_TYPES:
+        return _SUFFIX_MEDIA_TYPES[suffix]
+    guessed, _ = mimetypes.guess_type(raw_name)
+    if guessed and guessed.lower() in _ALLOWED_AUDIO_MEDIA_TYPES:
+        return guessed.lower()
+    if content_type:
+        base_type = content_type.split(";", 1)[0].strip().lower()
+        if base_type in _ALLOWED_AUDIO_MEDIA_TYPES:
+            return base_type
+    return "application/octet-stream"
+
+
+async def _read_upload_bounded(audio: UploadFile, max_bytes: int) -> bytes:
+    """Read an uploaded file in chunks, rejecting empty or oversized payloads."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while True:
+            chunk = await audio.read(_UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Uploaded audio exceeds maximum size of {max_bytes} bytes.",
+                )
+            chunks.append(chunk)
+    finally:
+        await audio.close()
+    if total == 0:
+        raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
+    return b"".join(chunks)
 
 
 class TranscriberLike(Protocol):
@@ -102,11 +168,10 @@ class AudioSessionStore:
         suffix = raw_suffix if _SAFE_SUFFIX_RE.match(raw_suffix) else ".bin"
         dest = self._root / f"{session_id}{suffix}"
         dest.write_bytes(data)
-        guessed, _ = mimetypes.guess_type(raw_name)
         session = AudioSession(
             session_id=session_id,
             path=dest,
-            media_type=content_type or guessed or "application/octet-stream",
+            media_type=_resolve_media_type(raw_name, suffix, content_type),
             filename=raw_name,
         )
         with self._lock:
@@ -117,6 +182,13 @@ class AudioSessionStore:
         """Look up a stored audio session by ID, or return None if unknown."""
         with self._lock:
             return self._sessions.get(session_id)
+
+    def delete(self, session_id: str) -> None:
+        """Remove a stored session entry and unlink its temporary file if present."""
+        with self._lock:
+            session = self._sessions.pop(session_id, None)
+        if session is not None:
+            session.path.unlink(missing_ok=True)
 
     def close(self) -> None:
         """Remove all temporary session audio files from disk."""
@@ -164,6 +236,7 @@ def _range_response(session: AudioSession, range_header: str) -> Response:
             "Accept-Ranges": "bytes",
             "Content-Range": f"bytes {start}-{end}/{file_size}",
             "Content-Length": str(len(chunk)),
+            "X-Content-Type-Options": "nosniff",
         },
     )
 
@@ -175,7 +248,7 @@ def _serve_audio(session: AudioSession, range_header: str | None) -> Response:
         session.path,
         media_type=session.media_type,
         filename=session.filename,
-        headers={"Accept-Ranges": "bytes"},
+        headers={"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff"},
     )
 
 
@@ -240,6 +313,7 @@ def _register_routes(
     get_transcriber: Callable[[TranscriptionConfig], TranscriberLike],
     acoustic_recognizer: AcousticRecognizerLike,
     forced_aligner: ForcedAlignerLike | None,
+    max_upload_bytes: int,
 ) -> None:
     @app.get("/")
     async def index() -> FileResponse:
@@ -260,24 +334,27 @@ def _register_routes(
         alignment: Annotated[AlignmentMode, Form()] = AlignmentMode.ENERGY,
     ) -> TranscribeResponse:
         _check_forced_available(alignment, forced_aligner)
-        data = await audio.read()
-        if not data:
-            raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
+        data = await _read_upload_bounded(audio, max_upload_bytes)
         normalized_lang = (language or "").strip() or None
         session = store.save(data, audio.filename or "recording.bin", audio.content_type)
         # Keep cached transcribers alignment-neutral so switching alignment mode reuses Whisper weights.
         config = TranscriptionConfig(
             model_size=model_size, backend=backend, alignment=AlignmentMode.NONE
         )
-        transcriber = get_transcriber(config)
         try:
+            transcriber = get_transcriber(config)
             return await run_in_threadpool(
                 _run_batch, transcriber, session, normalized_lang, alignment, forced_aligner
             )
         except (BackendUnavailableError, ForcedAlignUnavailableError) as err:
+            store.delete(session.session_id)
             raise HTTPException(status_code=501, detail=str(err)) from err
         except ValueError as err:
+            store.delete(session.session_id)
             raise HTTPException(status_code=400, detail=str(err)) from err
+        except Exception:
+            store.delete(session.session_id)
+            raise
 
     @app.get("/api/audio/{session_id}")
     async def get_audio(session_id: str, request: Request) -> Response:
@@ -295,11 +372,16 @@ def create_app(
     transcriber_factory: TranscriberFactory | None = None,
     acoustic_recognizer: AcousticRecognizerLike | None = None,
     forced_aligner: ForcedAlignerLike | None = None,
+    *,
+    max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
 ) -> FastAPI:
     """Create the FastAPI application serving the local web studio and API.
 
     Optional `forced_aligner` overrides `Wav2Vec2ForcedAligner` for CTC word alignment.
+    `max_upload_bytes` caps accepted upload size per request (must be positive).
     """
+    if max_upload_bytes <= 0:
+        raise ValueError(f"max_upload_bytes must be positive, got {max_upload_bytes}")
     factory: TranscriberFactory = transcriber_factory or create_transcriber
     store = AudioSessionStore()
     cache: dict[tuple[BackendName, WhisperModelSize, str, str, bool], TranscriberLike] = {}
@@ -338,5 +420,6 @@ def create_app(
         get_transcriber,
         acoustic_recognizer if acoustic_recognizer is not None else AcousticPhonemeRecognizer(),
         resolved_aligner,
+        max_upload_bytes,
     )
     return app
