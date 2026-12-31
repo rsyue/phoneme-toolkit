@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Whisper speech-to-text toolkit powered by `faster-whisper` with word-level timestamps and waveform peak extraction.
+Whisper speech-to-text toolkit with pluggable backends (`faster-whisper` by default, optional `openai-whisper`), word-level timestamps, waveform extraction, and IPA alignment.
 
 This tool is intended for linguists and voice QA practitioners. ASR models are great, but when errors inevitably come up, how can we streamline the tracking at a phoneme level of what went wrong so we can better understand why? It helps separate statistically incorrect transcription errors (e.g. piece instead of peace) from problems stemming from regional variants ("bacon" in US English sounds like "beer can" with a Jamaican accent).
 
@@ -25,7 +25,7 @@ This initial `0.1.0` release ships as a local diagnostic studio and CLI for insp
 
 ## Quickstart
 
-This project uses [`uv`](https://docs.astral.sh/uv/) for Python environment and dependency management. If you don't have `uv` installed yet, install it first (`curl -LsSf https://astral.sh/uv/install.sh | sh` on macOS/Linux, or see [other install options](https://docs.astral.sh/uv/getting-started/installation/)) and then run:
+This project requires **Python 3.12+** and uses [`uv`](https://docs.astral.sh/uv/) for environment and dependency management. If you don't have `uv` installed yet, install it first (`curl -LsSf https://astral.sh/uv/install.sh | sh` on macOS/Linux, or see [other install options](https://docs.astral.sh/uv/getting-started/installation/)) and then run:
 
 ```bash
 uv sync
@@ -61,9 +61,9 @@ For headless CLI JSON output:
 uv run phoneme-toolkit transcribe examples/sample.wav --model tiny
 ```
 
-Outputs JSON with the full text, detected language, duration, segments, and word-level `start`/`end` timestamps in seconds.
+Outputs JSON containing `text`, `language`, `language_probability`, `duration`, `model_size`, `segments` (each with word-level `word`, `start`, `end`, and `probability` fields), and optional `ipa_tokens` (when `--ipa` is passed).
 
-Supported `--model` values: `tiny`, `tiny.en`, `base`, `base.en`, `small`, `small.en`, `medium`, `medium.en`, `large-v3`, `turbo`. Optional flags: `--backend {faster-whisper,openai-whisper}`, `--language <code>`, `--device {auto,cpu,cuda}`, `--compute-type <type>`, `--no-vad`, `--align {energy,forced,none}`, `--ipa`, `--ipa-mode {g2p,acoustic}`.
+Supported `--model` values (default: `base`): `tiny`, `tiny.en`, `base`, `base.en`, `small`, `small.en`, `medium`, `medium.en`, `large-v3`, `turbo`. Optional flags: `--backend {faster-whisper,openai-whisper}` (default: `faster-whisper`), `--language <code>` (optional ISO code; blank auto-detects), `--device {auto,cpu,cuda}` (default: `auto`), `--compute-type <type>` (`faster-whisper` only, default: `int8`), `--no-vad` (`faster-whisper` only), `--align {none,energy,forced}` (default: `energy`), `--ipa`, `--ipa-mode {g2p,acoustic}` (default: `g2p`, requires `--ipa`).
 
 ### Waveform & timestamp alignment
 
@@ -71,9 +71,9 @@ Waveform extraction scales resolution with clip length (~10 ms buckets, `200`–
 
 ## Backends
 
-`faster-whisper` is the default backend. To enable `openai-whisper`, install the optional extra (`uv sync --extra openai-whisper` or `pip install 'phoneme-toolkit[openai-whisper]'`, requires `ffmpeg` for non-WAV formats on older setups) and select it in the toolbar or with `--backend openai-whisper`.
+`faster-whisper` is the default backend. To enable `openai-whisper`, install the optional extra (`uv sync --extra openai-whisper` or `pip install 'phoneme-toolkit[openai-whisper]'`) and select it in the toolbar or with `--backend openai-whisper`. Audio decoding is handled internally via PyAV (`av`).
 
-To integrate another STT model, add a member to `BackendName` in `src/phoneme_toolkit/schemas.py`, implement the `Transcriber` protocol (`transcribe(audio_path: Path, *, language: str | None = None) -> TranscriptResult` from `src/phoneme_toolkit/backends/base.py`) — and optionally `SampleTranscriber` for single-pass audio decoding — in a new module under `src/phoneme_toolkit/backends/`, and register it in `src/phoneme_toolkit/backends/__init__.py`.
+To integrate another STT model, add a member to `BackendName` in `src/phoneme_toolkit/schemas.py`, implement the `Transcriber` protocol (`transcribe(audio_path: Path, *, language: str | None = None) -> TranscriptResult` from `src/phoneme_toolkit/backends/base.py`) — and optionally `SampleTranscriber` for single-pass audio decoding — in a new module under `src/phoneme_toolkit/backends/`, and register a `BackendSpec` entry in `_REGISTRY` in `src/phoneme_toolkit/backends/__init__.py` (which backs `is_backend_available`, `backend_install_hint`, and `create_transcriber`).
 
 ## Roadmap
 
@@ -86,8 +86,10 @@ To integrate another STT model, add a member to `BackendName` in `src/phoneme_to
 uv run python scripts/tasks.py ci-all   # format check, lint, strict mypy, JS syntax check (needs Node.js), and pytest
 ```
 
+Available tasks in `scripts/tasks.py`: `format`, `lint`, `typecheck`, `js-check`, `test`, and `ci-all`.
+
 ## License
 
 Created in 2026 by Richard Samuel Yue
 
-Released under the [MIT License](LICENSE). Bundled [`examples/sample.wav`](examples/sample.wav) is dedicated to the public domain under CC0 1.0 (via Wikimedia Commons).
+Released under the [MIT License](LICENSE). Bundled [`examples/sample.wav`](examples/sample.wav) is dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) (sourced from [Wikimedia Commons](https://commons.wikimedia.org/)).
