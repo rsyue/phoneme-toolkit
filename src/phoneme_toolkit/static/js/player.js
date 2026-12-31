@@ -51,6 +51,10 @@ export class PlaybackController {
     this.audio.addEventListener("play", () => this._startLoop());
     this.audio.addEventListener("pause", () => this._stopLoop());
     this.audio.addEventListener("ended", () => {
+      if (this._stopAt !== null && this.selection.loop && this.selection.hasRange()) {
+        this.seekAndPlay(this.selection.start);
+        return;
+      }
       this._stopLoop();
       this.onUpdate();
     });
@@ -117,10 +121,13 @@ export class PlaybackController {
         }
       }
       const x = this.timeline.timeToX(this.currentTime());
+      let updated = false;
       if (x > this.timeline.viewportWidth - 24 || x < 0) {
-        this.timeline.setScroll(this.currentTime() * this.timeline.pxPerSec - this.timeline.viewportWidth * 0.25);
+        updated = this.timeline.setScroll(
+          this.currentTime() * this.timeline.pxPerSec - this.timeline.viewportWidth * 0.25
+        );
       }
-      this.onUpdate();
+      if (!updated) this.onUpdate();
       if (!this.audio.paused) this._raf = requestAnimationFrame(tick);
       else this._raf = null;
     };
