@@ -72,7 +72,10 @@ class OpenAIWhisperTranscriber:
         if self._model is None:
             if not is_openai_whisper_available():
                 raise BackendUnavailableError(OPENAI_WHISPER_INSTALL_HINT)
-            whisper_mod = importlib.import_module("whisper")
+            try:
+                whisper_mod = importlib.import_module("whisper")
+            except (ImportError, OSError) as err:
+                raise BackendUnavailableError(f"{OPENAI_WHISPER_INSTALL_HINT} ({err})") from err
             device = None if self._config.device == "auto" else self._config.device
             logger.info("Loading openai-whisper model %s", self._config.model_size.value)
             self._model = whisper_mod.load_model(self._config.model_size.value, device=device)

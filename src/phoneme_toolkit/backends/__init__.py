@@ -15,7 +15,9 @@ def is_backend_available(backend: BackendName) -> bool:
     """Return True when the requested transcription backend can be loaded."""
     if backend == BackendName.FASTER_WHISPER:
         return True
-    return is_openai_whisper_available()
+    if backend == BackendName.OPENAI_WHISPER:
+        return is_openai_whisper_available()
+    raise ValueError(f"Unsupported transcription backend: {backend}")
 
 
 def available_backends() -> list[BackendName]:

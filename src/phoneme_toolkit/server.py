@@ -25,7 +25,12 @@ from phoneme_toolkit.acoustic_ipa import (
 )
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio, extract_waveform_from_samples
-from phoneme_toolkit.backends import BackendUnavailableError, create_transcriber
+from phoneme_toolkit.backends import (
+    BackendUnavailableError,
+    available_backends,
+    create_transcriber,
+    is_backend_available,
+)
 from phoneme_toolkit.forced_align import (
     FORCED_ALIGN_INSTALL_HINT,
     ForcedAlignUnavailableError,
@@ -357,6 +362,18 @@ def _reject_oversized_content_length(request: Request, max_bytes: int) -> None:
         )
 
 
+def _check_backend_available(backend: BackendName, check_default_backend: bool) -> None:
+    if check_default_backend and not is_backend_available(backend):
+        raise HTTPException(
+            status_code=501,
+            detail=(
+                f"The '{backend.value}' backend is not installed. "
+                f"Install it with: pip install 'phoneme-toolkit[{backend.value}]' "
+                f"or uv sync --extra {backend.value}"
+            ),
+        )
+
+
 def _register_routes(
     app: FastAPI,
     store: AudioSessionStore,
@@ -364,6 +381,7 @@ def _register_routes(
     acoustic_recognizer: AcousticRecognizerLike,
     forced_aligner: ForcedAlignerLike | None,
     max_upload_bytes: int,
+    check_default_backend: bool,
 ) -> None:
     @app.get("/")
     async def index() -> FileResponse:
@@ -372,7 +390,9 @@ def _register_routes(
     @app.get("/api/models", response_model=ModelsResponse)
     async def list_models() -> ModelsResponse:
         return ModelsResponse(
-            models=list(WhisperModelSize), acoustic_available=is_acoustic_available()
+            models=list(WhisperModelSize),
+            available_backends=available_backends(),
+            acoustic_available=is_acoustic_available(),
         )
 
     @app.post("/api/transcribe", response_model=TranscribeResponse)
@@ -384,6 +404,7 @@ def _register_routes(
         backend: Annotated[BackendName, Form()] = BackendName.FASTER_WHISPER,
         alignment: Annotated[AlignmentMode, Form()] = AlignmentMode.ENERGY,
     ) -> TranscribeResponse:
+        _check_backend_available(backend, check_default_backend)
         _check_forced_available(alignment, forced_aligner)
         _reject_oversized_content_length(request, max_upload_bytes)
         normalized_lang = (language or "").strip() or None
@@ -473,5 +494,6 @@ def create_app(
         acoustic_recognizer if acoustic_recognizer is not None else AcousticPhonemeRecognizer(),
         resolved_aligner,
         max_upload_bytes,
+        check_default_backend=transcriber_factory is None,
     )
     return app

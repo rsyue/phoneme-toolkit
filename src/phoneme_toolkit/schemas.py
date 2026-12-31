@@ -133,6 +133,9 @@ class ModelsResponse(_FrozenModel):
     models: list[WhisperModelSize]
     default_model: WhisperModelSize = WhisperModelSize.BASE
     backends: list[BackendName] = Field(default_factory=lambda: list(BackendName))
+    available_backends: list[BackendName] = Field(
+        default_factory=lambda: [BackendName.FASTER_WHISPER]
+    )
     default_backend: BackendName = BackendName.FASTER_WHISPER
     acoustic_available: bool = False
 
