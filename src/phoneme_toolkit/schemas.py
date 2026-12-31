@@ -68,7 +68,7 @@ class _TimeSpanModel(_FrozenModel):
 class TranscriptWord(_TimeSpanModel):
     """Recognized word with start and end timestamps in seconds."""
 
-    word: str
+    word: str = Field(max_length=256)
     probability: float = Field(ge=0.0, le=1.0)
 
 
@@ -109,7 +109,7 @@ class TranscriptResult(_FrozenModel):
 class IpaRequest(_FrozenModel):
     """Request payload for word-level G2P or audio-derived acoustic IPA alignment."""
 
-    words: list[TranscriptWord] = Field(default_factory=list)
+    words: list[TranscriptWord] = Field(default_factory=list, max_length=20_000)
     mode: IpaMode = IpaMode.G2P
     session_id: str | None = None
 

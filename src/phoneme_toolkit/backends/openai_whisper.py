@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import logging
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -106,6 +107,7 @@ class OpenAIWhisperTranscriber:
         self._config = config or TranscriptionConfig()
         self._model = model
         self._forced_aligner: ForcedAlignerLike | None = forced_aligner
+        self._lock = threading.Lock()
 
     def _get_model(self) -> _OpenAIWhisperModelLike:
         if self._model is None:
@@ -132,7 +134,6 @@ class OpenAIWhisperTranscriber:
     ) -> TranscriptResult:
         """Transcribe pre-decoded 16 kHz mono samples; pass `audio_path` when `alignment='forced'`."""
         validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
-        model = self._get_model()
         use_vad = self._config.vad_filter if vad_filter is None else vad_filter
         if use_vad:
             logger.warning(
@@ -140,8 +141,10 @@ class OpenAIWhisperTranscriber:
                 self._config.alignment.value,
             )
         selected_language = self._config.language if language is None else language
-        raw = model.transcribe(samples, word_timestamps=True, language=selected_language)
         duration = float(samples.size / sample_rate)
+        with self._lock:
+            model = self._get_model()
+            raw = model.transcribe(samples, word_timestamps=True, language=selected_language)
         segments = [
             _convert_dict_segment(seg, max_end=duration) for seg in raw.get("segments") or ()
         ]
@@ -149,9 +152,11 @@ class OpenAIWhisperTranscriber:
             segments = refine_word_timestamps(segments, samples, sample_rate)
         elif self._config.alignment == AlignmentMode.FORCED:
             assert audio_path is not None  # noqa: S101 -- guaranteed by validate_sample_inputs
-            if self._forced_aligner is None:
-                self._forced_aligner = Wav2Vec2ForcedAligner()
-            segments = self._forced_aligner.align(segments, audio_path)
+            with self._lock:
+                if self._forced_aligner is None:
+                    self._forced_aligner = Wav2Vec2ForcedAligner()
+                aligner = self._forced_aligner
+            segments = aligner.align(segments, audio_path)
         raw_lang = str(raw.get("language") or "").strip()
         selected_lang = (selected_language or "").strip()
         detected_language = raw_lang or selected_lang

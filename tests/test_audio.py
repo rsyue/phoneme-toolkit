@@ -60,6 +60,9 @@ def test_decode_mono_audio_downmix_resample_and_errors(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="positive"):
         decode_mono_audio(stereo, target_sample_rate=0)
 
+    with pytest.raises(ValueError, match="maximum limit"):
+        decode_mono_audio(stereo, target_sample_rate=16000, max_duration_s=0.05)
+
     bad = tmp_path / "corrupt.wav"
     bad.write_bytes(b"definitely-not-audio")
     with pytest.raises(ValueError):

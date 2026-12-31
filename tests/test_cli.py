@@ -92,7 +92,7 @@ def test_cli_serve_defaults_flags_and_bind_all_browser_url(
 
     monkeypatch.setattr("phoneme_toolkit.cli.threading.Timer", _FakeTimer)
     monkeypatch.setattr("phoneme_toolkit.cli.uvicorn.run", _fail_uvicorn)
-    monkeypatch.setattr("phoneme_toolkit.cli.create_app", lambda: object())
+    monkeypatch.setattr("phoneme_toolkit.cli.create_app", lambda **_kw: object())
     with pytest.raises(OSError, match="port in use"):
         cli._run_serve(bind_all, 8080, open_browser=True)
     assert len(timers) == 1

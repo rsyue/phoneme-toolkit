@@ -114,7 +114,9 @@ def test_upload_validation_sanitization_and_store_cleanup() -> None:
     assert session.path.suffix == ".bin"
     assert session.path.parent == root and session.path.is_file()
     nl_session = store.save(_make_wav_bytes(), "evil.wav\n", "audio/wav")
-    assert nl_session.path.suffix == ".bin"
+    assert nl_session.filename == "evil.wav" and nl_session.path.suffix == ".wav"
+    win_session = store.save(_make_wav_bytes(), r"C:\dir\clip.wav", "audio/wav")
+    assert win_session.filename == "clip.wav" and win_session.path.suffix == ".wav"
     store.close()
     assert not root.exists() and store.get(session.session_id) is None
 
@@ -135,8 +137,13 @@ def _make_captured_store(mp: pytest.MonkeyPatch) -> list[AudioSessionStore]:
     captured: list[AudioSessionStore] = []
     orig_init = AudioSessionStore.__init__
 
-    def _capture(self: AudioSessionStore) -> None:
-        orig_init(self)
+    def _capture(
+        self: AudioSessionStore,
+        *,
+        max_sessions: int = 32,
+        max_total_bytes: int = 512 * 1024 * 1024,
+    ) -> None:
+        orig_init(self, max_sessions=max_sessions, max_total_bytes=max_total_bytes)
         captured.append(self)
 
     mp.setattr(AudioSessionStore, "__init__", _capture)
@@ -300,3 +307,112 @@ def test_run_batch_decodes_audio_once_with_sample_transcriber(
     assert len(created) == 1 and len(server_calls) == 2 and backend_calls == []
     assert fake_model.received_dtype == "float32"
     assert fake_model.vad_calls == [(True, {"min_silence_duration_ms": 250}), (False, None)]
+
+
+def test_security_headers_origin_host_and_body_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    wav = _make_wav_bytes()
+    monkeypatch.setattr("phoneme_toolkit.server._MULTIPART_OVERHEAD_BYTES", 64)
+    with TestClient(create_app(transcriber_factory=_FakeTranscriber, max_upload_bytes=512)) as c:
+        for path, code in (("/", 200), ("/api/models", 200), ("/api/audio/nothex", 404)):
+            r = c.get(path)
+            assert r.status_code == code
+            assert r.headers["x-content-type-options"] == "nosniff"
+            assert r.headers["x-frame-options"] == "DENY"
+            assert r.headers["referrer-policy"] == "no-referrer"
+            assert "default-src 'self'" in r.headers["content-security-policy"]
+        assert c.get("/api/models", headers={"Host": "evil.example"}).status_code == 400
+        bad_origin = c.post(
+            "/api/ipa", json={"words": []}, headers={"Origin": "https://evil.example"}
+        )
+        assert bad_origin.status_code == 403
+        cross_site = c.post(
+            "/api/ipa", json={"words": []}, headers={"Sec-Fetch-Site": "cross-site"}
+        )
+        assert cross_site.status_code == 403
+        over_chunk = c.post(
+            "/api/transcribe",
+            content=(b"x" * 700 for _ in range(1)),
+            headers={"content-type": "multipart/form-data; boundary=b"},
+        )
+        assert over_chunk.status_code == 413
+        assert over_chunk.headers["x-content-type-options"] == "nosniff"
+    with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as c:
+        bad_lang = c.post(
+            "/api/transcribe",
+            files={"audio": ("ok.wav", wav, "audio/wav")},
+            data={"language": "en;rm -rf"},
+        )
+        assert bad_lang.status_code == 400
+        big_ipa = c.post("/api/ipa", content=b'{"words":[' + b" " * (2 * 1024 * 1024) + b"]}")
+        assert big_ipa.status_code == 413
+        bad_words = c.post(
+            "/api/ipa",
+            json={"words": [{"word": "a", "start": 0.0, "end": 0.1, "probability": 1.0}] * 20_001},
+        )
+        assert bad_words.status_code == 422
+
+
+def test_lru_eviction_delete_sanitized_errors_and_concurrency() -> None:
+    import threading
+
+    wav = _make_wav_bytes()
+    store = AudioSessionStore(max_sessions=2, max_total_bytes=len(wav) * 2)
+    s1 = store.save(wav, "a.wav", "audio/wav")
+    s2 = store.save(wav, "b.wav", "audio/wav")
+    assert store.get(s1.session_id) is not None  # marks s1 most recently used
+    s3 = store.save(wav, "c.wav", "audio/wav")
+    assert store.get(s2.session_id) is None and not s2.path.exists()
+    assert store.get(s1.session_id) is not None and store.get(s3.session_id) is not None
+    store.close()
+
+    created: list[str] = []
+    started = threading.Event()
+    release = threading.Event()
+
+    class _BlockingTranscriber(_FakeTranscriber):
+        def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
+            started.set()
+            release.wait(timeout=5)
+            return super().transcribe(audio_path, language=language)
+
+    def _factory(config: TranscriptionConfig) -> _BlockingTranscriber:
+        created.append(config.model_size.value)
+        return _BlockingTranscriber(config)
+
+    app = create_app(transcriber_factory=_factory, max_cached_models=1, max_concurrent_jobs=1)
+    release.set()
+    with TestClient(app) as c:
+        bad = c.post("/api/transcribe", files={"audio": ("bad.wav", b"not-wav", "audio/wav")})
+        assert bad.status_code == 400 and "phoneme_toolkit_" not in bad.json()["detail"]
+        ok = c.post(
+            "/api/transcribe",
+            files={"audio": ("a.wav", wav, "audio/wav")},
+            data={"model_size": "tiny"},
+        )
+        assert ok.status_code == 200
+        sid = ok.json()["session_id"]
+        assert c.delete(f"/api/audio/{sid}").status_code == 204
+        assert c.delete(f"/api/audio/{sid}").status_code == 404
+        assert c.get(f"/api/audio/{sid}").status_code == 404
+        c.post(
+            "/api/transcribe",
+            files={"audio": ("b.wav", wav, "audio/wav")},
+            data={"model_size": "base"},
+        )
+        assert created == ["base", "tiny", "base"]
+
+        started.clear()
+        release.clear()
+        holder: list[int] = []
+        t = threading.Thread(
+            target=lambda: holder.append(
+                c.post("/api/transcribe", files={"audio": ("c.wav", wav, "audio/wav")}).status_code
+            )
+        )
+        t.start()
+        assert started.wait(timeout=5)
+        busy = c.post("/api/transcribe", files={"audio": ("d.wav", wav, "audio/wav")})
+        assert busy.status_code == 503
+        release.set()
+        t.join(timeout=5)
+        assert holder == [200]
