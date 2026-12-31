@@ -4,10 +4,11 @@ import io
 import wave
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from phoneme_toolkit.schemas import TranscriptionConfig, TranscriptResult
-from phoneme_toolkit.server import create_app
+from phoneme_toolkit.server import AudioSession, _parse_byte_range, _range_response, create_app
 
 
 class _StubTranscriber:
@@ -63,3 +64,50 @@ def test_audio_endpoint_supports_http_byte_ranges() -> None:
         bad = client.get(f"/api/audio/{sid}", headers={"Range": f"bytes={total + 50}-"})
         assert bad.status_code == 416
         assert bad.headers["content-range"] == f"bytes */{total}"
+
+
+@pytest.mark.parametrize(
+    ("header", "file_size", "expected"),
+    [
+        ("bytes=-10", 100, (90, 99)),
+        ("bytes=-200", 100, (0, 99)),
+        ("bytes=-0", 100, None),
+        ("bytes=50-10", 100, None),
+        ("bytes=-", 100, None),
+        ("bytes=abc", 100, None),
+        ("bytes=0-1-2", 100, None),
+        ("bytes=0-10", 0, None),
+    ],
+)
+def test_parse_byte_range_edge_cases(
+    header: str, file_size: int, expected: tuple[int, int] | None
+) -> None:
+    assert _parse_byte_range(header, file_size) == expected
+
+
+def test_range_response_suffix_and_empty_file(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.wav"
+    empty.write_bytes(b"")
+    session = AudioSession(
+        session_id="empty", path=empty, media_type="audio/wav", filename="empty.wav"
+    )
+    res = _range_response(session, "bytes=0-10")
+    assert res.status_code == 416
+    assert res.headers["content-range"] == "bytes */0"
+    assert res.headers["x-content-type-options"] == "nosniff"
+
+    data = _wav_bytes()
+    with TestClient(create_app(transcriber_factory=_StubTranscriber)) as client:
+        sid = client.post(
+            "/api/transcribe",
+            files={"audio": ("clip.wav", data, "audio/wav")},
+            data={"model_size": "tiny"},
+        ).json()["session_id"]
+        suffix = client.get(f"/api/audio/{sid}", headers={"Range": "bytes=-32"})
+        assert suffix.status_code == 206
+        assert (
+            suffix.headers["content-range"] == f"bytes {len(data) - 32}-{len(data) - 1}/{len(data)}"
+        )
+        assert suffix.content == data[-32:]
+        for bad_hdr in ("bytes=50-10", "bytes=-", "bytes=abc"):
+            assert client.get(f"/api/audio/{sid}", headers={"Range": bad_hdr}).status_code == 416
