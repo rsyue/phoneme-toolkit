@@ -25,7 +25,7 @@ This initial `0.1.0` release ships as a local diagnostic studio and CLI for insp
 
 ## Quickstart
 
-Run locally with [`uv`](https://docs.astral.sh/uv/):
+This project uses [`uv`](https://docs.astral.sh/uv/) for Python environment and dependency management. If you don't have `uv` installed yet, install it first (`curl -LsSf https://astral.sh/uv/install.sh | sh` on macOS/Linux, or see [other install options](https://docs.astral.sh/uv/getting-started/installation/)) and then run:
 
 ```bash
 uv sync
@@ -73,13 +73,11 @@ Waveform extraction scales resolution with clip length (~10 ms buckets, `200`–
 
 `faster-whisper` is the default backend. To enable `openai-whisper`, install the optional extra (`uv sync --extra openai-whisper` or `pip install 'phoneme-toolkit[openai-whisper]'`, requires `ffmpeg` for non-WAV formats on older setups) and select it in the toolbar or with `--backend openai-whisper`.
 
-To integrate another STT model, add a member to `BackendName` in `src/phoneme_toolkit/schemas.py`, implement the `Transcriber` protocol (`transcribe(audio_path: Path, *, language: str | None = None) -> TranscriptResult` from `src/phoneme_toolkit/backends/base.py`) in a new module under `src/phoneme_toolkit/backends/`, and register it in `src/phoneme_toolkit/backends/__init__.py`.
+To integrate another STT model, add a member to `BackendName` in `src/phoneme_toolkit/schemas.py`, implement the `Transcriber` protocol (`transcribe(audio_path: Path, *, language: str | None = None) -> TranscriptResult` from `src/phoneme_toolkit/backends/base.py`) — and optionally `SampleTranscriber` for single-pass audio decoding — in a new module under `src/phoneme_toolkit/backends/`, and register it in `src/phoneme_toolkit/backends/__init__.py`.
 
 ## Roadmap
 
 - **Annotation & retraining export:** tag incorrect phones or word transcriptions, enter corrections, and export datasets for RL negative-reinforcement and fine-tuning workflows.
-- **Hardening & concurrency:** cap upload sizes and restrict media types ([#20](https://github.com/rsyue/phoneme-toolkit/issues/20)), prevent stale `/api/ipa` races ([#29](https://github.com/rsyue/phoneme-toolkit/issues/29)), and decode audio once per request ([#16](https://github.com/rsyue/phoneme-toolkit/issues/16)).
-- **Long-clip forced alignment:** segment Wav2Vec2 CTC alignment for longer recordings and share model loaders ([#45](https://github.com/rsyue/phoneme-toolkit/issues/45)).
 - **PyPI release:** publish `phoneme-toolkit` to PyPI and switch README images to pinned release URLs ([#54](https://github.com/rsyue/phoneme-toolkit/issues/54)).
 
 ## Development

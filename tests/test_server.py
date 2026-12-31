@@ -4,6 +4,7 @@ import io
 import wave
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import numpy.typing as npt
@@ -254,7 +255,7 @@ def test_run_batch_decodes_audio_once_with_sample_transcriber(
             language: str | None,
             vad_filter: bool,
             vad_parameters: dict[str, int] | None,
-        ) -> tuple[list[object], _Info]:
+        ) -> tuple[list[SimpleNamespace], _Info]:
             assert word_timestamps and audio.ndim == 1
             self.received_dtype = str(audio.dtype)
             self.vad_calls.append((vad_filter, vad_parameters))

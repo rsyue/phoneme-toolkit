@@ -7,7 +7,7 @@ import importlib.util
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from phoneme_toolkit.alignment import refine_word_timestamps
 from phoneme_toolkit.audio import decode_mono_audio
@@ -70,6 +70,16 @@ def _convert_dict_segment(raw: Mapping[str, Any]) -> TranscriptSegment:
     )
 
 
+class _OpenAIWhisperModelLike(Protocol):
+    def transcribe(
+        self,
+        audio: npt.NDArray[np.float32],
+        *,
+        word_timestamps: bool,
+        language: str | None,
+    ) -> Mapping[str, Any]: ...
+
+
 class OpenAIWhisperTranscriber:
     """Runs batch transcription using a lazily loaded openai-whisper model."""
 
@@ -77,14 +87,14 @@ class OpenAIWhisperTranscriber:
         self,
         config: TranscriptionConfig | None = None,
         *,
-        model: Any | None = None,  # noqa: ANN401 -- optional whisper model or test double
+        model: _OpenAIWhisperModelLike | None = None,
         forced_aligner: ForcedAlignerLike | None = None,
     ) -> None:
         self._config = config or TranscriptionConfig()
         self._model = model
         self._forced_aligner: ForcedAlignerLike | None = forced_aligner
 
-    def _get_model(self) -> Any:  # noqa: ANN401 -- optional whisper model instance
+    def _get_model(self) -> _OpenAIWhisperModelLike:
         if self._model is None:
             if not is_openai_whisper_available():
                 raise BackendUnavailableError(OPENAI_WHISPER_INSTALL_HINT)
