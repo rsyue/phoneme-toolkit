@@ -34,7 +34,11 @@ from phoneme_toolkit.server import create_app
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="phoneme-toolkit")
+    parser = argparse.ArgumentParser(
+        prog="phoneme-toolkit",
+        description="Local Whisper speech-to-text studio and CLI with aligned word and IPA timelines.",
+        epilog="When no subcommand is given (or non-help flags are passed directly), defaults to `serve`.",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     srv = sub.add_parser("serve", help="Launch the local browser interface.")
@@ -49,10 +53,22 @@ def _build_parser() -> argparse.ArgumentParser:
         type=WhisperModelSize,
         choices=list(WhisperModelSize),
         default=WhisperModelSize.BASE,
+        help="Whisper model size (default: base).",
     )
-    tx.add_argument("--language", default=None, help="ISO language code (optional).")
-    tx.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
-    tx.add_argument("--compute-type", default="int8")
+    tx.add_argument(
+        "--language", default=None, help="ISO language code (optional; blank auto-detects)."
+    )
+    tx.add_argument(
+        "--device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto",
+        help="Compute device (default: auto).",
+    )
+    tx.add_argument(
+        "--compute-type",
+        default="int8",
+        help="Quantization compute type, faster-whisper only (default: int8).",
+    )
     tx.add_argument(
         "--backend",
         type=BackendName,
@@ -78,7 +94,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=IpaMode,
         choices=list(IpaMode),
         default=IpaMode.G2P,
-        help="IPA source: word G2P (default) or acoustic Wav2Vec2 phones.",
+        help="IPA source: word G2P (default) or acoustic Wav2Vec2 phones; ignored unless --ipa is passed.",
     )
     return parser
 
@@ -195,11 +211,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not acoustic_ipa.is_acoustic_available():
         print(f"Error: {acoustic_ipa.ACOUSTIC_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
+    normalized_lang = (args.language or "").strip() or None
     config = TranscriptionConfig(
         model_size=args.model,
         device=args.device,
         compute_type=args.compute_type,
-        language=args.language,
+        language=normalized_lang,
         backend=args.backend,
         vad_filter=not args.no_vad,
         alignment=args.align,

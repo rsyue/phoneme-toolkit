@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class WhisperModelSize(StrEnum):
-    """Supported Whisper model identifiers accepted by faster-whisper."""
+    """Whisper model identifiers accepted by the transcription backends."""
 
     TINY = "tiny"
     TINY_EN = "tiny.en"
