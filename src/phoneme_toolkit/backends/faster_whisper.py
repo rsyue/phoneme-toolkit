@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -111,6 +112,7 @@ class WhisperTranscriber:
         self._config = config or TranscriptionConfig()
         self._model = model
         self._forced_aligner: ForcedAlignerLike | None = forced_aligner
+        self._lock = threading.Lock()
 
     def _get_model(self) -> _FasterWhisperModelLike:
         if self._model is None:
@@ -135,22 +137,26 @@ class WhisperTranscriber:
         validate_sample_inputs(samples, sample_rate, self._config.alignment, audio_path)
         selected_language = self._config.language if language is None else language
         use_vad = self._config.vad_filter if vad_filter is None else vad_filter
-        raw_segments, info = self._get_model().transcribe(
-            samples,
-            word_timestamps=True,
-            language=selected_language,
-            vad_filter=use_vad,
-            vad_parameters={"min_silence_duration_ms": 250} if use_vad else None,
-        )
         duration = float(samples.size / sample_rate)
-        segments = [_convert_segment(seg, max_end=duration) for seg in raw_segments]
+        with self._lock:
+            raw_segments, info = self._get_model().transcribe(
+                samples,
+                word_timestamps=True,
+                language=selected_language,
+                vad_filter=use_vad,
+                vad_parameters={"min_silence_duration_ms": 250} if use_vad else None,
+            )
+            # Materialize the lazy segment generator before releasing the model lock.
+            segments = [_convert_segment(seg, max_end=duration) for seg in raw_segments]
         if self._config.alignment == AlignmentMode.ENERGY:
             segments = refine_word_timestamps(segments, samples, sample_rate)
         elif self._config.alignment == AlignmentMode.FORCED:
             assert audio_path is not None  # noqa: S101 -- guaranteed by validate_sample_inputs
-            if self._forced_aligner is None:
-                self._forced_aligner = Wav2Vec2ForcedAligner()
-            segments = self._forced_aligner.align(segments, audio_path)
+            with self._lock:
+                if self._forced_aligner is None:
+                    self._forced_aligner = Wav2Vec2ForcedAligner()
+                aligner = self._forced_aligner
+            segments = aligner.align(segments, audio_path)
         return TranscriptResult(
             text=" ".join(seg.text for seg in segments if seg.text),
             language=str(info.language),

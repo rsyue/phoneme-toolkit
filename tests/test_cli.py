@@ -92,9 +92,16 @@ def test_cli_serve_defaults_flags_and_bind_all_browser_url(
 
     monkeypatch.setattr("phoneme_toolkit.cli.threading.Timer", _FakeTimer)
     monkeypatch.setattr("phoneme_toolkit.cli.uvicorn.run", _fail_uvicorn)
-    monkeypatch.setattr("phoneme_toolkit.cli.create_app", lambda: object())
+    captured_hosts: list[object] = []
+
+    def _fake_app(**kw: object) -> object:
+        captured_hosts.append(kw.get("allowed_hosts"))
+        return object()
+
+    monkeypatch.setattr("phoneme_toolkit.cli.create_app", _fake_app)
     with pytest.raises(OSError, match="port in use"):
         cli._run_serve(bind_all, 8080, open_browser=True)
+    assert captured_hosts == [("*",)]
     assert len(timers) == 1
     assert timers[0].daemon is True
     assert timers[0].cancelled is True

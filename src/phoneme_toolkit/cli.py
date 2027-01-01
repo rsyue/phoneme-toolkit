@@ -107,10 +107,30 @@ def _browser_url(host: str, port: int) -> str:
     return f"http://[{addr}]:{port}" if addr.version == 6 else f"http://{addr}:{port}"
 
 
+def _is_loopback_host(host: str) -> bool:
+    candidate = host.strip().lower()
+    if candidate == "localhost":
+        return True
+    unbracketed = (
+        candidate[1:-1] if candidate.startswith("[") and candidate.endswith("]") else candidate
+    )
+    try:
+        return ipaddress.ip_address(unbracketed).is_loopback
+    except ValueError:
+        return False
+
+
 def _run_serve(host: str, port: int, *, open_browser: bool) -> None:
     url = _browser_url(host, port)
     print(f"Serving phoneme-toolkit at {url}")
-    app = create_app()
+    if _is_loopback_host(host):
+        app = create_app()
+    else:
+        print(
+            f"Warning: binding to non-loopback host {host!r} exposes an unauthenticated plaintext HTTP API.",
+            file=sys.stderr,
+        )
+        app = create_app(allowed_hosts=("*",))
     timer: threading.Timer | None = None
     if open_browser:
         timer = threading.Timer(0.8, webbrowser.open, args=[url])

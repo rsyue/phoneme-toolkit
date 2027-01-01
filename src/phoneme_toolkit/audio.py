@@ -42,20 +42,37 @@ def _finalize_samples(
     return samples
 
 
+DEFAULT_MAX_DURATION_S = 3600.0
+_MAX_PRIMING_S = 1.0
+
+
 def decode_mono_audio(
-    audio_path: Path, target_sample_rate: int = 16000
+    audio_path: Path,
+    target_sample_rate: int = 16000,
+    *,
+    max_duration_s: float | None = DEFAULT_MAX_DURATION_S,
 ) -> tuple[npt.NDArray[np.float32], int]:
     """Decode `audio_path` into mono float32 samples at `target_sample_rate` Hz.
 
     Streams container frames lazily into the resampler, trims negative priming
-    offsets when present, raises `FileNotFoundError` when missing, and raises
-    `ValueError` if unreadable, empty, or containing non-finite samples.
+    offsets when present, enforces `max_duration_s` while decoding to bound RAM,
+    raises `FileNotFoundError` when missing, and raises `ValueError` if unreadable,
+    empty, over the duration limit, or containing non-finite samples.
     """
     if not audio_path.is_file():
         raise FileNotFoundError(f"Audio file not found: {audio_path}")
     if target_sample_rate <= 0:
         raise ValueError(f"target_sample_rate must be positive, got {target_sample_rate}")
+    if max_duration_s is not None and (
+        isinstance(max_duration_s, bool)
+        or not math.isfinite(max_duration_s)
+        or max_duration_s <= 0.0
+    ):
+        raise ValueError(f"max_duration_s must be finite and positive, got {max_duration_s}")
+    max_samples = int(max_duration_s * target_sample_rate) if max_duration_s is not None else None
+    max_priming = int(_MAX_PRIMING_S * target_sample_rate)
     chunks: list[npt.NDArray[np.float32]] = []
+    total_samples = 0
     resampler = av.AudioResampler(format="fltp", layout="mono", rate=target_sample_rate)
     trim = 0
     saw_frame = False
@@ -75,7 +92,16 @@ def decode_mono_audio(
                     )
                     trim = _leading_trim_samples(frame.pts, tb, target_sample_rate)
                 for out in resampler.resample(frame):
-                    chunks.append(np.asarray(out.to_ndarray(), dtype=np.float32).reshape(-1))
+                    chunk = np.asarray(out.to_ndarray(), dtype=np.float32).reshape(-1)
+                    total_samples += chunk.size
+                    if (
+                        max_samples is not None
+                        and total_samples - min(trim, max_priming) > max_samples
+                    ):
+                        raise ValueError(
+                            f"Audio duration exceeds maximum limit of {max_duration_s:g} seconds."
+                        )
+                    chunks.append(chunk)
     except av.error.FFmpegError as err:
         raise ValueError(f"Failed to decode audio file {audio_path}: {err}") from err
     return _finalize_samples(chunks, trim, audio_path), target_sample_rate
