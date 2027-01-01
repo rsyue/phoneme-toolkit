@@ -3,9 +3,11 @@
 import io
 import json
 import math
+import os
 import shutil
 import struct
 import subprocess
+import tomllib
 import wave
 from pathlib import Path
 
@@ -61,7 +63,18 @@ def test_timeline_static_assets_and_panel_markup() -> None:
             "zoom-in-btn",
         ):
             assert dom_id in html
-        for module in ("timeline.js", "waveform_panel.js", "text_panel.js", "ruler.js"):
+        css = client.get("/static/styles.css")
+        assert css.status_code == 200 and len(css.text) > 50
+        for module in (
+            "app.js",
+            "ipa_panel.js",
+            "player.js",
+            "ruler.js",
+            "selection.js",
+            "text_panel.js",
+            "timeline.js",
+            "waveform_panel.js",
+        ):
             res = client.get(f"/static/js/{module}")
             assert res.status_code == 200 and len(res.text) > 50
         assert 'aria-label="Zoom out"' in html and 'aria-label="Zoom in"' in html
@@ -79,6 +92,8 @@ def test_timeline_and_player_js_helpers() -> None:
     """Verify formatTick rounding, setScroll return semantics, and ended loop handling."""
     node = shutil.which("node")
     if node is None:
+        if os.environ.get("CI", "").lower() in {"1", "true", "yes"}:
+            pytest.fail("node is required in CI")
         pytest.skip("node is not installed")
     js_dir = Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js"
     tl_url = (js_dir / "timeline.js").as_uri()
@@ -134,3 +149,12 @@ def test_waveform_duration_and_normalized_peaks_align() -> None:
         assert len(waveform["peaks"]) >= 200
         assert waveform["bucket_duration_s"] > 0.0
         assert all(0.0 <= p <= 1.0 for p in waveform["peaks"])
+
+
+def test_package_version_matches_pyproject() -> None:
+    import phoneme_toolkit
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    assert phoneme_toolkit.__version__ == data["project"]["version"]
+    assert data["project"]["scripts"] == {"phoneme-toolkit": "phoneme_toolkit.cli:main"}

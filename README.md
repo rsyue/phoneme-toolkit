@@ -83,7 +83,7 @@ To integrate another STT model, add a member to `BackendName` in `src/phoneme_to
 ## Development
 
 ```bash
-uv run ci-all      # format check, lint, strict mypy, and pytest
+uv run python scripts/tasks.py ci-all   # format check, lint, strict mypy, JS syntax check (needs Node.js), and pytest
 ```
 
 ## License
