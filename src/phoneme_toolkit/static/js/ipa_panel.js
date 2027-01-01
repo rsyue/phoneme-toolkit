@@ -1,4 +1,3 @@
-import { drawOverlay } from "./player.js";
 import { renderTokenTrack } from "./text_panel.js";
 
 /** Guards `/api/ipa` requests against stale responses and duplicate in-flight calls. */
@@ -58,7 +57,7 @@ export class IpaRequestGuard {
   }
 }
 
-export function renderIpaPanel(canvas, tokens, timeline, currentTime, selection) {
+export function renderIpaPanel(canvas, tokens, timeline) {
   const mapped = (tokens || []).map((item) => ({
     label: item.ipa,
     start: item.start,
@@ -72,5 +71,4 @@ export function renderIpaPanel(canvas, tokens, timeline, currentTime, selection)
     textColor: "#b8f2e6",
     font: "14px 'Noto Sans', 'Lucida Sans Unicode', system-ui, sans-serif",
   });
-  drawOverlay(canvas, currentTime, selection, timeline);
 }

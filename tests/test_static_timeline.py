@@ -66,9 +66,11 @@ def test_timeline_static_assets_and_panel_markup() -> None:
         css = client.get("/static/styles.css")
         assert css.status_code == 200 and len(css.text) > 50
         for module in (
+            "api.js",
             "app.js",
             "ipa_panel.js",
             "player.js",
+            "recorder.js",
             "ruler.js",
             "selection.js",
             "text_panel.js",
@@ -88,42 +90,83 @@ def test_timeline_static_assets_and_panel_markup() -> None:
         assert 'id="file-input" class="sr-only"' in html
 
 
-def test_timeline_and_player_js_helpers() -> None:
-    """Verify formatTick rounding, setScroll return semantics, and ended loop handling."""
+def test_static_js_state_helpers() -> None:
+    """Verify timeline, selection, playback, IPA guard, API error, and clock JS helpers."""
     node = shutil.which("node")
     if node is None:
         if os.environ.get("CI", "").lower() in {"1", "true", "yes"}:
             pytest.fail("node is required in CI")
         pytest.skip("node is not installed")
     js_dir = Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js"
-    tl_url = (js_dir / "timeline.js").as_uri()
-    pl_url = (js_dir / "player.js").as_uri()
+    urls = {
+        k: json.dumps((js_dir / f"{k}.js").as_uri())
+        for k in ("timeline", "player", "selection", "ipa_panel", "api", "recorder")
+    }
     script = "\n".join(
         [
             "import assert from 'node:assert/strict';",
-            f"import {{ TimelineState, formatTick }} from {json.dumps(tl_url)};",
-            f"import {{ PlaybackController }} from {json.dumps(pl_url)};",
+            f"import {{ TimelineState, chooseTickStep, formatTick }} from {urls['timeline']};",
+            f"import {{ PlaybackController }} from {urls['player']};",
+            f"import {{ SelectionState }} from {urls['selection']};",
+            f"import {{ IpaRequestGuard }} from {urls['ipa_panel']};",
+            f"import {{ fetchModels }} from {urls['api']};",
+            f"import {{ formatClock }} from {urls['recorder']};",
+            "// TimelineState & tick helpers",
             "assert.equal(formatTick(2, 1), '2s');",
             "assert.equal(formatTick(59.9999, 1), '1:00');",
-            "const tl = new TimelineState(); tl.setDuration(10, 100); tl.zoomAround(2);",
-            "assert.equal(tl.setScroll(20), true);",
-            "assert.equal(tl.setScroll(20), false);",
+            "assert.equal(chooseTickStep(10000), 0.01);",
+            "assert.equal(chooseTickStep(100), 1);",
+            "assert.equal(chooseTickStep(1), 60);",
+            "const tl = new TimelineState(); tl.setDuration(10, 100);",
+            "assert.equal(tl.pxPerSec, tl.minPxPerSec);",
+            "tl.zoomAround(2, 50); const tAnchor = tl.xToTime(50);",
+            "assert.ok(Math.abs(tl.timeToX(tAnchor) - 50) < 1e-6);",
+            "assert.equal(tl.setScroll(20), true); assert.equal(tl.setScroll(20), false);",
             "assert.equal(tl.setScroll(Number.NaN), false);",
+            "tl.zoomAround(1000); assert.equal(tl.pxPerSec, tl.maxPxPerSec);",
+            "// SelectionState bounds & non-finite guards",
+            "const selState = new SelectionState();",
+            "selState.setRange(5, 2, 10); assert.deepEqual([selState.start, selState.end], [2, 5]);",
+            "selState.setRange(NaN, 4, 10); assert.equal(selState.hasRange(), false);",
+            "selState.setRange(1, Infinity, 10); assert.equal(selState.hasRange(), false);",
+            "selState.setRange(1, 20, NaN); assert.equal(selState.hasRange(), false);",
+            "selState.setRange(1, 5, -Infinity); assert.equal(selState.hasRange(), false);",
+            "selState.setRange(-2, 20, 10); assert.deepEqual([selState.start, selState.end], [0, 10]);",
+            "// PlaybackController non-finite seek, loop, and range-shift _stopAt",
             "const listeners = {}; let plays = 0;",
             "const audio = { paused: true, duration: 10, currentTime: 9.9,",
             "  addEventListener(k, fn) { listeners[k] = fn; },",
             "  play() { plays += 1; this.paused = false; return Promise.resolve(); },",
             "  pause() { this.paused = true; } };",
-            "const sel = { start: 8, end: 10, loop: true, hasRange: () => true, subscribe() {} };",
-            "const ctrl = new PlaybackController(audio, tl, sel, () => {});",
+            "const ctrl = new PlaybackController(audio, tl, selState, () => {});",
+            "ctrl.seekAndPlay(Number.NaN); ctrl.seekAndPlay(Infinity); assert.equal(plays, 0);",
+            "selState.setRange(8, 10, 10); selState.setLoop(true);",
             "ctrl.playSelection(); assert.equal(plays, 1);",
-            "audio.paused = true; listeners.ended();",
+            "audio.currentTime = 7.999; selState.setLoop(false); assert.equal(ctrl._stopAt, 10);",
+            "selState.setLoop(true); audio.currentTime = 8; audio.paused = true; listeners.ended();",
             "assert.equal(plays, 2); assert.equal(audio.currentTime, 8);",
-            "sel.loop = false; audio.paused = true; listeners.ended();",
-            "assert.equal(ctrl._stopAt, null);",
-            "sel.loop = true; audio.duration = 7; ctrl.playSelection();",
-            "audio.paused = true; listeners.ended();",
-            "assert.equal(ctrl._stopAt, null);",
+            "selState.setRange(8, 9.5, 10); assert.equal(ctrl._stopAt, 9.5);",
+            "selState.setRange(1, 2, 10); assert.equal(ctrl._stopAt, null);",
+            "selState.setRange(8, 10, 10); selState.setLoop(false); ctrl.playSelection();",
+            "audio.paused = true; listeners.ended(); assert.equal(ctrl._stopAt, null);",
+            "selState.setLoop(true); audio.duration = 7; ctrl.playSelection();",
+            "audio.paused = true; listeners.ended(); assert.equal(ctrl._stopAt, null);",
+            "// IpaRequestGuard dedup & stale rejection",
+            "const guard = new IpaRequestGuard();",
+            "const firstReq = guard.begin('s1:g2p'); assert.ok(firstReq);",
+            "assert.equal(guard.begin('s1:g2p'), null);",
+            "const secondReq = guard.begin('s1:acoustic');",
+            "assert.equal(guard.isCurrent(firstReq.id), false);",
+            "assert.equal(guard.markLoaded(firstReq.id, 's1:g2p'), false);",
+            "assert.equal(guard.markLoaded(secondReq.id, 's1:acoustic'), true);",
+            "assert.equal(guard.begin('s1:acoustic'), null);",
+            "guard.reset(); assert.ok(guard.begin('s1:acoustic'));",
+            "// formatClock & api.js error formatting",
+            "assert.equal(formatClock(Number.NaN), '00:00'); assert.equal(formatClock(65.9), '01:05');",
+            "globalThis.fetch = async () => ({ ok: false, status: 422, json: async () => ({ detail: [{ msg: 'bad field' }] }) });",
+            "await assert.rejects(() => fetchModels(), /bad field/);",
+            "globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => null });",
+            "await assert.rejects(() => fetchModels(), /HTTP 500/);",
         ]
     )
     res = subprocess.run(  # noqa: S603 -- fixed local node test invocation

@@ -20,8 +20,17 @@ export class SelectionState {
   }
 
   setRange(a, b, maxDuration = Infinity) {
-    const lo = Math.max(0, Math.min(maxDuration, Math.min(a, b)));
-    const hi = Math.max(0, Math.min(maxDuration, Math.max(a, b)));
+    if (
+      !Number.isFinite(a) ||
+      !Number.isFinite(b) ||
+      (maxDuration !== Infinity && !Number.isFinite(maxDuration))
+    ) {
+      this.clear();
+      return;
+    }
+    const maxBound = maxDuration === Infinity ? Infinity : Math.max(0, maxDuration);
+    const lo = Math.max(0, Math.min(maxBound, Math.min(a, b)));
+    const hi = Math.max(0, Math.min(maxBound, Math.max(a, b)));
     if (hi <= lo) {
       this.clear();
       return;
