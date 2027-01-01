@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import numpy as np
 
-from phoneme_toolkit.schemas import AlignmentMode, TranscriptResult, TranscriptSegment
+from phoneme_toolkit.schemas import TranscriptResult, TranscriptSegment
 
 if TYPE_CHECKING:
     import numpy.typing as npt
@@ -24,7 +24,7 @@ class Transcriber(Protocol):
     """Common interface implemented by every speech-to-text backend."""
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
-        """Transcribe `audio_path` and return word-aligned timestamps in seconds."""
+        """Transcribe `audio_path` and return raw Whisper word timestamps in seconds."""
         ...
 
 
@@ -41,7 +41,7 @@ class SampleTranscriber(Protocol):
         audio_path: Path | None = None,
         vad_filter: bool | None = None,
     ) -> TranscriptResult:
-        """Transcribe 16 kHz mono `samples`; pass `audio_path` when `alignment='forced'`."""
+        """Transcribe 16 kHz mono `samples` and return raw Whisper word timestamps."""
         ...
 
 
@@ -83,17 +83,13 @@ def clamp_probability(value: float, *, default: float = 0.0) -> float:
 def validate_sample_inputs(
     samples: npt.NDArray[np.float32],
     sample_rate: int,
-    alignment: AlignmentMode,
-    audio_path: Path | None,
 ) -> None:
-    """Validate preconditions shared by `transcribe_samples` implementations."""
+    """Validate 16 kHz non-empty finite 1D floating-point mono audio preconditions."""
     if sample_rate != 16000:
-        raise ValueError(f"transcribe_samples expects 16000 Hz audio, got {sample_rate}")
+        raise ValueError(f"Expected 16000 Hz audio, got {sample_rate}")
     if samples.ndim != 1 or samples.size == 0:
         raise ValueError(f"samples must be non-empty 1D mono audio, got shape {samples.shape}")
     if not np.issubdtype(samples.dtype, np.floating):
         raise ValueError(f"samples must have a floating-point dtype, got {samples.dtype}")
     if not bool(np.isfinite(samples).all()):
         raise ValueError("samples must contain only finite floating-point values")
-    if alignment == AlignmentMode.FORCED and audio_path is None:
-        raise ValueError("audio_path is required when alignment='forced'.")

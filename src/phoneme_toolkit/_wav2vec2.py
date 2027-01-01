@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import logging
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -12,9 +14,21 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+logger = logging.getLogger(__name__)
 WAV2VEC2_SR = 16000
 WAV2VEC2_STRIDE = 320
 WAV2VEC2_WINDOW = 400
+
+
+def is_acoustic_available() -> bool:
+    """Return True when both `torch` and `transformers` module specs are discoverable."""
+    try:
+        return (
+            importlib.util.find_spec("torch") is not None
+            and importlib.util.find_spec("transformers") is not None
+        )
+    except (ValueError, ModuleNotFoundError):
+        return False
 
 
 def matches_wav2vec2_cnn(total_frames: int, num_samples: int | None, sample_rate: int) -> bool:
@@ -116,6 +130,7 @@ class Wav2Vec2ModelLoader:
                 tf_mod = importlib.import_module("transformers")
             except (ImportError, OSError) as err:
                 raise self._unavailable_error(f"{self._install_hint} ({err})") from err
+            logger.info("Loading Wav2Vec2 model %s", self.model_id)
             processor = tf_mod.AutoProcessor.from_pretrained(self.model_id, trust_remote_code=False)
             model = tf_mod.Wav2Vec2ForCTC.from_pretrained(self.model_id, trust_remote_code=False)
             model.eval()

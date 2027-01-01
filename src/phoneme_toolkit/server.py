@@ -9,7 +9,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Annotated, Protocol
+from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -21,12 +21,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from phoneme_toolkit import acoustic_ipa
 from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, AcousticUnavailableError
-from phoneme_toolkit.alignment import refine_word_timestamps
-from phoneme_toolkit.audio import decode_mono_audio, extract_waveform_from_samples
 from phoneme_toolkit.backends import (
     BackendUnavailableError,
     ForcedAlignerLike,
-    SampleTranscriber,
     Transcriber,
     available_backends,
     backend_install_hint,
@@ -39,6 +36,7 @@ from phoneme_toolkit.forced_align import (
     Wav2Vec2ForcedAligner,
 )
 from phoneme_toolkit.ipa import words_to_ipa
+from phoneme_toolkit.pipeline import AcousticRecognizerLike, run_batch
 from phoneme_toolkit.range_response import serve_audio
 from phoneme_toolkit.schemas import (
     AlignmentMode,
@@ -46,7 +44,6 @@ from phoneme_toolkit.schemas import (
     IpaMode,
     IpaRequest,
     IpaResponse,
-    IpaToken,
     ModelsResponse,
     TranscribeResponse,
     TranscriptionConfig,
@@ -82,48 +79,7 @@ _SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
 )
 
 
-class AcousticRecognizerLike(Protocol):
-    """Minimal interface expected from acoustic phoneme recognizers."""
-
-    def recognize(self, audio_path: Path) -> list[IpaToken]: ...
-
-
 TranscriberFactory = Callable[[TranscriptionConfig], Transcriber]
-
-
-def _run_batch(
-    transcriber: Transcriber,
-    session: AudioSession,
-    language: str | None,
-    alignment: AlignmentMode = AlignmentMode.ENERGY,
-    forced_aligner: ForcedAlignerLike | None = None,
-    vad_filter: bool = True,
-) -> TranscribeResponse:
-    samples, sample_rate = decode_mono_audio(session.path, target_sample_rate=16000)
-    waveform = extract_waveform_from_samples(samples, sample_rate)
-    if isinstance(transcriber, SampleTranscriber):
-        transcript = transcriber.transcribe_samples(
-            samples,
-            sample_rate,
-            language=language,
-            audio_path=session.path,
-            vad_filter=vad_filter,
-        )
-    else:
-        transcript = transcriber.transcribe(session.path, language=language)
-    if alignment == AlignmentMode.ENERGY:
-        refined = refine_word_timestamps(transcript.segments, samples, sample_rate)
-        transcript = transcript.model_copy(update={"segments": refined})
-    elif alignment == AlignmentMode.FORCED:
-        aligner = forced_aligner if forced_aligner is not None else Wav2Vec2ForcedAligner()
-        aligned = aligner.align(transcript.segments, session.path)
-        transcript = transcript.model_copy(update={"segments": aligned})
-    return TranscribeResponse(
-        session_id=session.session_id,
-        filename=session.filename,
-        transcript=transcript,
-        waveform=waveform,
-    )
 
 
 class _BodyTooLargeError(Exception):
@@ -326,7 +282,15 @@ async def _execute_upload(
         )
         transcriber = await run_in_threadpool(get_transcriber, config)
         result = await run_in_threadpool(
-            _run_batch, transcriber, session, normalized_lang, alignment, forced_aligner, vad_filter
+            run_batch,
+            transcriber,
+            session.path,
+            session_id=session.session_id,
+            filename=session.filename,
+            language=normalized_lang,
+            alignment=alignment,
+            forced_aligner=forced_aligner,
+            vad_filter=vad_filter,
         )
         succeeded = True
         return result
