@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "phoneme-toolkit"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local browser Whisper speech-to-text studio with millisecond timeline and IPA phonetic alignment."
 readme = "README.md"
 license = "MIT"

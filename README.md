@@ -16,7 +16,7 @@ With timestamps aligned to both word-level and phoneme-level transcriptions, bet
 
 As language evolves or domain-specific requirements become apparent, splitting ideogram-based script morphemes and handling dialectal differences becomes more important.
 
-This initial `0.1.0` release ships as a local diagnostic studio and CLI for inspecting word- and phoneme-level alignments; see the [Roadmap](#roadmap) below for planned annotation and retraining workflows.
+This `0.1.1` release ships as a local diagnostic studio and CLI for inspecting word- and phoneme-level alignments; see the [Roadmap](#roadmap) below for planned annotation and retraining workflows.
 
 <p align="center">
   <img src="docs/images/ui-overview.png" alt="phoneme-toolkit studio showing waveform, word transcript, and aligned IPA panels" height="240" />
