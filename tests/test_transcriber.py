@@ -44,7 +44,7 @@ def _write_silence(path: Path) -> None:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(16000)
-        wav.writeframes(b"\x00\x00" * 1600)
+        wav.writeframes(b"\x00\x00" * 16000)
 
 
 def test_transcriber_maps_words_and_clamps_bounds(tmp_path: Path) -> None:
@@ -142,8 +142,8 @@ def test_transcriber_forwards_vad_and_alignment_none(
             vad_parameters: dict[str, int] | None = None,
         ) -> tuple[Iterator[SimpleNamespace], SimpleNamespace]:
             calls.append((vad_filter, vad_parameters))
-            word = SimpleNamespace(word="hi", start=0.01, end=0.09, probability=0.9)
-            seg = SimpleNamespace(id=0, start=0.01, end=0.09, text="hi", words=[word])
+            word = SimpleNamespace(word="hi", start=0.01, end=5.0, probability=0.9)
+            seg = SimpleNamespace(id=0, start=0.01, end=5.0, text="hi", words=[word])
             return iter([seg]), SimpleNamespace(language="en", language_probability=0.9)
 
     def _fail_refine(*_args: object, **_kwargs: object) -> list[TranscriptSegment]:
@@ -164,7 +164,8 @@ def test_transcriber_forwards_vad_and_alignment_none(
             alignment=AlignmentMode.NONE,
         )
         res = WhisperTranscriber(cfg, model=_SpyModel()).transcribe(audio_path)
-        assert (res.segments[0].words[0].start, res.segments[0].words[0].end) == (0.01, 0.09)
+        assert (res.segments[0].words[0].start, res.segments[0].words[0].end) == (0.01, 1.0)
+        assert res.segments[0].end == 1.0
 
     assert calls == [(True, {"min_silence_duration_ms": 250}), (False, None)]
     assert not refine_called

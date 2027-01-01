@@ -76,10 +76,10 @@ class _FasterWhisperModelLike(Protocol):
     ) -> tuple[Iterable[_RawSegmentLike], _RawInfoLike]: ...
 
 
-def _convert_segment(raw: _RawSegmentLike) -> TranscriptSegment:
+def _convert_segment(raw: _RawSegmentLike, *, max_end: float) -> TranscriptSegment:
     words: list[TranscriptWord] = []
     for w in raw.words or ():
-        w_start, w_end = clamp_time_span(w.start, w.end)
+        w_start, w_end = clamp_time_span(w.start, w.end, max_end=max_end)
         words.append(
             TranscriptWord(
                 word=str(w.word).strip(),
@@ -88,7 +88,7 @@ def _convert_segment(raw: _RawSegmentLike) -> TranscriptSegment:
                 probability=clamp_probability(w.probability),
             )
         )
-    seg_start, seg_end = clamp_time_span(raw.start, raw.end)
+    seg_start, seg_end = clamp_time_span(raw.start, raw.end, max_end=max_end)
     return TranscriptSegment(
         id=int(raw.id),
         start=seg_start,
@@ -142,7 +142,8 @@ class WhisperTranscriber:
             vad_filter=use_vad,
             vad_parameters={"min_silence_duration_ms": 250} if use_vad else None,
         )
-        segments = [_convert_segment(seg) for seg in raw_segments]
+        duration = float(samples.size / sample_rate)
+        segments = [_convert_segment(seg, max_end=duration) for seg in raw_segments]
         if self._config.alignment == AlignmentMode.ENERGY:
             segments = refine_word_timestamps(segments, samples, sample_rate)
         elif self._config.alignment == AlignmentMode.FORCED:
@@ -154,7 +155,7 @@ class WhisperTranscriber:
             text=" ".join(seg.text for seg in segments if seg.text),
             language=str(info.language),
             language_probability=clamp_probability(info.language_probability),
-            duration=float(samples.size / sample_rate),
+            duration=duration,
             model_size=self._config.model_size,
             segments=segments,
         )

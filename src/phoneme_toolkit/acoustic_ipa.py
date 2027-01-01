@@ -10,7 +10,12 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 
-from phoneme_toolkit._wav2vec2 import Wav2Vec2ModelLoader
+from phoneme_toolkit._wav2vec2 import (
+    WAV2VEC2_SR,
+    Wav2Vec2ModelLoader,
+    frame_bounds_s,
+    matches_wav2vec2_cnn,
+)
 from phoneme_toolkit.alignment import (
     AlignmentParams,
     clamp_round_pair,
@@ -25,9 +30,6 @@ ACOUSTIC_INSTALL_HINT = (
     "Acoustic phoneme recognition requires the optional 'acoustic' extra. "
     "Install it with: pip install 'phoneme-toolkit[acoustic]' or uv sync --extra acoustic"
 )
-_WAV2VEC2_SR = 16000
-_WAV2VEC2_STRIDE = 320
-_WAV2VEC2_WINDOW = 400
 
 
 class AcousticUnavailableError(RuntimeError):
@@ -45,27 +47,6 @@ def is_acoustic_available() -> bool:
         return False
 
 
-def _matches_wav2vec2_cnn(total_frames: int, num_samples: int | None, sample_rate: int) -> bool:
-    if sample_rate != _WAV2VEC2_SR or num_samples is None or num_samples < _WAV2VEC2_WINDOW:
-        return False
-    expected = (num_samples - _WAV2VEC2_WINDOW) // _WAV2VEC2_STRIDE + 1
-    return abs(expected - total_frames) <= 1
-
-
-def _frame_bounds_s(
-    idx: int, end_idx: int, total_frames: int, duration_s: float, use_cnn_timing: bool
-) -> tuple[float, float]:
-    if use_cnn_timing:
-        start_s = idx * _WAV2VEC2_STRIDE / _WAV2VEC2_SR
-        # end_idx is exclusive; add the 80-sample (5 ms) receptive-field tail.
-        end_s = (end_idx * _WAV2VEC2_STRIDE + (_WAV2VEC2_WINDOW - _WAV2VEC2_STRIDE)) / _WAV2VEC2_SR
-    else:
-        frame_s = duration_s / total_frames
-        start_s, end_s = idx * frame_s, end_idx * frame_s
-    s = max(0.0, min(duration_s, start_s))
-    return s, max(s, min(duration_s, end_s))
-
-
 def decode_ctc_spans(
     token_ids: Sequence[int],
     id_to_token: Mapping[int, str],
@@ -74,7 +55,7 @@ def decode_ctc_spans(
     blank_id: int = 0,
     ignore_tokens: frozenset[str] = frozenset({"<pad>", "<s>", "</s>", "<unk>", "|"}),
     num_samples: int | None = None,
-    sample_rate: int = _WAV2VEC2_SR,
+    sample_rate: int = WAV2VEC2_SR,
 ) -> list[IpaToken]:
     """Collapse frame-level CTC token IDs into timestamped IPA phone spans.
 
@@ -90,7 +71,7 @@ def decode_ctc_spans(
     total_frames = len(token_ids)
     if total_frames == 0 or not math.isfinite(duration_s) or duration_s <= 0.0:
         return []
-    use_cnn = _matches_wav2vec2_cnn(total_frames, num_samples, sample_rate)
+    use_cnn = matches_wav2vec2_cnn(total_frames, num_samples, sample_rate)
     spans: list[IpaToken] = []
     idx = 0
     while idx < total_frames:
@@ -100,7 +81,7 @@ def decode_ctc_spans(
             end_idx += 1
         label = id_to_token.get(tid, "").strip()
         if tid != blank_id and label and label not in ignore_tokens:
-            start_s, end_s = _frame_bounds_s(idx, end_idx, total_frames, duration_s, use_cnn)
+            start_s, end_s = frame_bounds_s(idx, end_idx, total_frames, duration_s, use_cnn)
             spans.append(IpaToken(text=label, ipa=label, start=start_s, end=end_s))
         idx = end_idx
     return spans
@@ -111,7 +92,7 @@ def _time_to_frame(time_s: float, hop_s: float, num_frames: int) -> int:
         return 0
     if math.isinf(time_s) or time_s >= num_frames * hop_s:
         return num_frames - 1
-    return max(0, min(num_frames - 1, int(time_s / hop_s)))
+    return max(0, min(num_frames - 1, int(round(time_s / hop_s, 9))))
 
 
 def _expand_burst_edge(
@@ -265,7 +246,7 @@ class AcousticPhonemeRecognizer:
     def recognize(self, audio_path: Path) -> list[IpaToken]:
         """Decode spoken IPA phones from `audio_path` aligned to exact CNN and RMS bounds."""
         loaded = self._loader.load()
-        samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=_WAV2VEC2_SR)
+        samples, sample_rate = decode_mono_audio(audio_path, target_sample_rate=WAV2VEC2_SR)
         duration_s = float(samples.size / sample_rate)
         predicted = self._loader.predict_ids(samples, sample_rate)
         raw = decode_ctc_spans(

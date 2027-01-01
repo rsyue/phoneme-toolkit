@@ -12,6 +12,33 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+WAV2VEC2_SR = 16000
+WAV2VEC2_STRIDE = 320
+WAV2VEC2_WINDOW = 400
+
+
+def matches_wav2vec2_cnn(total_frames: int, num_samples: int | None, sample_rate: int) -> bool:
+    """Return True when `num_samples` at 16 kHz matches Wav2Vec2's CNN frame count within 1 frame."""
+    if sample_rate != WAV2VEC2_SR or num_samples is None or num_samples < WAV2VEC2_WINDOW:
+        return False
+    expected = (num_samples - WAV2VEC2_WINDOW) // WAV2VEC2_STRIDE + 1
+    return abs(expected - total_frames) <= 1
+
+
+def frame_bounds_s(
+    idx: int, end_idx: int, total_frames: int, duration_s: float, use_cnn_timing: bool
+) -> tuple[float, float]:
+    """Return `(start_s, end_s)` clamped to `[0, duration_s]` using CNN or proportional frame timing."""
+    if use_cnn_timing:
+        start_s = idx * WAV2VEC2_STRIDE / WAV2VEC2_SR
+        # end_idx is exclusive; add the 80-sample (5 ms) receptive-field tail.
+        end_s = (end_idx * WAV2VEC2_STRIDE + (WAV2VEC2_WINDOW - WAV2VEC2_STRIDE)) / WAV2VEC2_SR
+    else:
+        frame_s = duration_s / total_frames
+        start_s, end_s = idx * frame_s, end_idx * frame_s
+    start_clamped = max(0.0, min(duration_s, start_s))
+    return start_clamped, max(start_clamped, min(duration_s, end_s))
+
 
 @dataclass(frozen=True, slots=True)
 class LoadedWav2Vec2:

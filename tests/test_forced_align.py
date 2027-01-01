@@ -429,3 +429,74 @@ def test_forced_align_dp_edge_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     with pytest.raises(RuntimeError, match="finite") as exc:
         aligner.align(alignable, wav_path)
     assert isinstance(exc.value.__cause__, ValueError)
+
+
+def test_forced_align_cnn_frame_timing_and_cross_segment_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from phoneme_toolkit._wav2vec2 import LoadedWav2Vec2
+
+    # 16000 samples -> 49 CNN frames: frame 48 spans [0.96, 0.985], not proportional [0.9796, 1.0].
+    vocab = {"<pad>": 0, "|": 1, "H": 2, "I": 3}
+    probs = np.full((49, 4), -5.0, dtype=np.float64)
+    probs[:, 0] = -0.1
+    probs[47, 2] = -0.01
+    probs[48, 3] = -0.01
+    seg = TranscriptSegment(
+        id=0,
+        start=0.0,
+        end=1.0,
+        text="hi",
+        words=[TranscriptWord(word="hi", start=0.0, end=1.0, probability=0.9)],
+    )
+    cnn = align_words_from_emissions(
+        [seg], probs, vocab, duration_s=1.0, blank_id=0, num_samples=16000, sample_rate=16000
+    )
+    assert cnn[0].words[0].start == pytest.approx(47 * 320 / 16000)
+    assert cnn[0].words[0].end == pytest.approx((49 * 320 + 80) / 16000)
+
+    # Adjacent segments must not let seg 0's right pad steal audio and crush seg 1 to zero width.
+    wav_path = tmp_path / "adj.wav"
+    wav_path.write_bytes(_wav_bytes(n_frames=16000))
+    loaded = LoadedWav2Vec2(
+        torch=object(),
+        processor=object(),
+        model=object(),
+        vocab=vocab,
+        id_to_token={v: k for k, v in vocab.items()},
+        blank_id=0,
+    )
+    seen_windows: list[int] = []
+
+    def _peak_at_end(samples: np.ndarray, _sr: int) -> tuple[np.ndarray, LoadedWav2Vec2]:
+        seen_windows.append(samples.size)
+        n_frames = max(4, (samples.size - 400) // 320 + 1)
+        arr = np.full((n_frames, 4), -5.0, dtype=np.float64)
+        arr[:, 0] = -0.1
+        arr[-2, 2] = -0.01
+        arr[-1, 3] = -0.01
+        return arr, loaded
+
+    aligner = Wav2Vec2ForcedAligner()
+    monkeypatch.setattr(aligner._loader, "load", lambda: loaded)
+    monkeypatch.setattr(aligner._loader, "predict_log_probs", _peak_at_end)
+    segs = [
+        TranscriptSegment(
+            id=0,
+            start=0.0,
+            end=0.5,
+            text="hi",
+            words=[TranscriptWord(word="hi", start=0.0, end=0.5, probability=0.9)],
+        ),
+        TranscriptSegment(
+            id=1,
+            start=0.5,
+            end=1.0,
+            text="hi",
+            words=[TranscriptWord(word="hi", start=0.5, end=1.0, probability=0.9)],
+        ),
+    ]
+    out = aligner.align(segs, wav_path)
+    assert seen_windows[0] <= 8000
+    assert out[0].end <= 0.5
+    assert out[1].start >= out[0].end and out[1].end > out[1].start

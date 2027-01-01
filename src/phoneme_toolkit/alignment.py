@@ -122,10 +122,10 @@ def compute_activity_mask(
     if peak <= 1e-6 or peak <= noise_floor * 2.0:
         # Sparse long clips can have <2% speech frames; fall back to the clip maximum.
         peak = float(rms.max())
-    if peak <= 1e-6:
+    if peak <= max(1e-5, noise_floor * 1.5):
         return np.zeros(rms.size, dtype=np.bool_)
     raw_threshold = max(peak * params.silence_ratio, noise_floor * 2.0, 1e-5)
-    threshold = min(peak * 0.35, raw_threshold)
+    threshold = max(1e-5, min(peak * 0.35, raw_threshold))
     return np.asarray(rms >= threshold, dtype=np.bool_)
 
 
@@ -165,8 +165,12 @@ def _snap_word(
     if word.start >= num_frames * hop_s:
         s, e = clamp_round_pair(word.start, word.end, prev_end, max_end)
         return word.model_copy(update={"start": s, "end": e})
-    idx_lo = max(0, min(num_frames - 1, int(word.start / hop_s)))
-    idx_hi = max(idx_lo + 1, min(num_frames, int(math.ceil(word.end / hop_s))))
+    idx_lo = max(0, min(num_frames - 1, int(round(word.start / hop_s, 9))))
+    idx_hi = (
+        num_frames
+        if word.end >= num_frames * hop_s
+        else max(idx_lo + 1, min(num_frames, int(math.ceil(round(word.end / hop_s, 9)))))
+    )
     hits = np.flatnonzero(active[idx_lo:idx_hi])
     if hits.size == 0:
         s, e = clamp_round_pair(word.start, word.end, prev_end, max_end)
@@ -174,8 +178,8 @@ def _snap_word(
 
     first = idx_lo + int(hits[0])
     last = idx_lo + int(hits[-1])
-    min_frame = max(0, int(math.ceil(prev_end / hop_s)))
-    max_frame = min(num_frames - 1, int(max_end / hop_s))
+    min_frame = max(0, int(math.ceil(round(prev_end / hop_s, 9))))
+    max_frame = min(num_frames - 1, int(round(max_end / hop_s, 9)))
     first, last = _expand_edges(
         active, first, last, idx_lo, idx_hi, min_frame, max_frame, int(params.max_expand_s / hop_s)
     )
@@ -242,7 +246,9 @@ def refine_word_timestamps(
                 )
             )
         else:
-            s, e = clamp_round_pair(seg.start, seg.end, seg_prev_end, duration_s)
+            raw_cap = refined_flat[cursor].start if cursor < len(refined_flat) else duration_s
+            cap = math.floor(round(raw_cap * 1e4, 9)) / 1e4
+            s, e = clamp_round_pair(seg.start, seg.end, seg_prev_end, max(seg_prev_end, cap))
             seg_prev_end = e
             result.append(seg.model_copy(update={"start": s, "end": e}))
     return result
