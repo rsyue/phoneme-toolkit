@@ -38,3 +38,19 @@ export function fetchIpa(body, { signal } = {}) {
     signal,
   });
 }
+
+/** Request a HuggingFace-compatible TSV dataset blob for the active studio session. */
+export async function exportDataset(body) {
+  const res = await fetch("/api/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const payload = await res.json().catch(() => null);
+    throw new Error(formatErrorDetail(payload, res.status));
+  }
+  const disposition = res.headers.get("content-disposition") || "";
+  const match = disposition.match(/filename="([^"]+)"/);
+  return { blob: await res.blob(), filename: match ? match[1] : "dataset.tsv" };
+}

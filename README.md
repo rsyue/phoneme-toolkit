@@ -54,6 +54,13 @@ This starts a local web server at `http://127.0.0.1:8000` and opens your browser
 - **Panels:** the **Waveform** panel sits above **Transcript**, optional **IPA Phonetic**, and the millisecond-to-second ruler. Collapse or toggle each panel independently from its header or toolbar button.
 - **Playback & selection:** click anywhere in any panel or ruler to play from that timestamp with a moving playhead line; drag across any panel (or enter **From** / **To** seconds) to highlight a range and click **Play Range** (toggle **Loop** as needed). Shortcuts: `Space` play/pause, `Escape` clear selection.
 - **Inline annotation editing:** double-click any word span in **Transcript** or phoneme span in **IPA Phonetic** to open a highlighted inline text box (`Enter` or blur saves, `Escape` cancels). Edited spans and corresponding overlapping spans across **Transcript**, **IPA Phonetic**, and **Waveform** turn red; restoring the original text or clicking **Reset Edits** clears the highlight.
+- **TSV dataset export:** click **Export TSV** in the toolbar (optionally checking **Modified only**) to download a tab-separated `.tsv` mirroring HuggingFace speech datasets with columns `idx`, `path`, `sampling_rate`, `start_s`, `end_s`, `array` (normalized 16 kHz `float32` PCM samples), `is_wrong` (parallel binary `0`/`1` mask aligned sample-for-sample with `array`), `original_text`, `transcription`, `original_ipa`, `ipa`, `language`, `backend`, `model_size`, and `ipa_mode`. Load it directly with:
+
+  ```python
+  from datasets import load_dataset
+
+  ds = load_dataset("csv", data_files="sample_dataset.tsv", delimiter="\t")
+  ```
 - **CLI IPA & acoustic timing:** add `--ipa` to `phoneme-toolkit transcribe` for word-level IPA tokens in JSON output, or `--ipa --ipa-mode acoustic` with the `acoustic` extra installed. Acoustic phone spans use exact Wav2Vec2 CNN frame timing (20 ms stride, 25 ms receptive field; proportional fallback otherwise) and expand onto the active RMS speech envelope so phones meet cleanly inside speech bursts while pauses remain unspanned.
 
 For headless CLI JSON output:
@@ -87,7 +94,7 @@ To integrate another STT model, add a member to `BackendName` in `src/phoneme_to
 
 ## Roadmap
 
-- **Annotation & retraining export:** tag incorrect phones or word transcriptions, enter corrections, and export datasets for RL negative-reinforcement and fine-tuning workflows.
+- **Training & RL integration:** consume exported TSV datasets with sample-level `is_wrong` masks in fine-tuning and negative-reinforcement scripts.
 - **PyPI release:** publish `phoneme-toolkit` to PyPI and switch README images to pinned release URLs ([#54](https://github.com/rsyue/phoneme-toolkit/issues/54)).
 
 ## Development

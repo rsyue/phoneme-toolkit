@@ -1,5 +1,5 @@
-import { AnnotationStore } from "./annotations.js";
-import { fetchIpa, fetchModels, transcribeAudio } from "./api.js";
+import { AnnotationStore, spansOverlap } from "./annotations.js";
+import { exportDataset, fetchIpa, fetchModels, transcribeAudio } from "./api.js";
 import { InlineSpanEditor } from "./editor.js";
 import { IpaRequestGuard, renderIpaPanel } from "./ipa_panel.js";
 import { PlaybackController, drawOverlay } from "./player.js";
@@ -34,6 +34,8 @@ const clearSelBtn = $("clear-sel-btn");
 const loopBtn = $("loop-btn");
 const editCountReadout = $("edit-count-readout");
 const resetEditsBtn = $("reset-edits-btn");
+const exportModifiedOnly = $("export-modified-only");
+const exportTsvBtn = $("export-tsv-btn");
 
 const timeline = new TimelineState();
 const selection = new SelectionState();
@@ -41,8 +43,12 @@ const annotations = new AnnotationStore();
 const ipaGuard = new IpaRequestGuard();
 let currentPeaks = [];
 let currentBucketDurationS = 0;
+let currentSegments = [];
 let currentRawWords = [];
 let currentSessionId = null;
+let currentLanguage = "unknown";
+let currentBackend = "faster-whisper";
+let currentModelSize = "base";
 let currentTranscriptText = "";
 const SCROLL_SYNC_EPSILON_PX = 1;
 let syncingScroll = false;
@@ -261,6 +267,54 @@ resetEditsBtn.addEventListener("click", () => {
   closeEditors();
   annotations.resetEdits();
 });
+
+async function handleExportTsv() {
+  if (!currentSessionId || !currentSegments.length) return;
+  closeEditors();
+  const annotatedWords = annotations.getAnnotatedWords();
+  const annotatedIpa = annotations.getAnnotatedIpa();
+  const segments = currentSegments.map((seg) => {
+    const words = annotatedWords.filter((w) => w.segmentId === seg.id);
+    const ipaTokens = annotatedIpa.filter((t) => spansOverlap(seg.start, seg.end, t.start, t.end));
+    return {
+      start: seg.start,
+      end: seg.end,
+      original_text: words.map((w) => w.original.trim()).filter(Boolean).join(" ") || seg.text,
+      transcription: words.map((w) => w.label.trim()).filter(Boolean).join(" ") || seg.text,
+      original_ipa: ipaTokens.map((t) => t.original.trim()).filter(Boolean).join(" "),
+      ipa: ipaTokens.map((t) => t.ipa.trim()).filter(Boolean).join(" "),
+    };
+  });
+  const payload = {
+    session_id: currentSessionId,
+    segments,
+    error_spans: annotations.getErrorSpans(),
+    modified_only: exportModifiedOnly.checked,
+    language: currentLanguage,
+    backend: currentBackend,
+    model_size: currentModelSize,
+    ipa_mode: $("ipa-mode-select").value || "g2p",
+  };
+  exportTsvBtn.disabled = true;
+  try {
+    const { blob, filename } = await exportDataset(payload);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setStatus(`Exported ${filename}.`);
+  } catch (err) {
+    setStatus(`Export failed: ${err.message}`, true);
+  } finally {
+    exportTsvBtn.disabled = false;
+  }
+}
+
+exportTsvBtn.addEventListener("click", handleExportTsv);
 audioEl.addEventListener("play", drawTimeline);
 audioEl.addEventListener("pause", drawTimeline);
 document.addEventListener("keydown", (e) => {
@@ -337,8 +391,12 @@ function renderResult(data) {
   selection.clear();
   currentPeaks = waveform.peaks || [];
   currentBucketDurationS = waveform.bucket_duration_s || 0;
-  currentRawWords = transcript.segments.flatMap((seg) => seg.words);
-  annotations.setWords(transcript.segments);
+  currentSegments = transcript.segments || [];
+  currentRawWords = currentSegments.flatMap((seg) => seg.words);
+  currentLanguage = transcript.language || "unknown";
+  currentBackend = backendSelect.value || "faster-whisper";
+  currentModelSize = transcript.model_size || "base";
+  annotations.setWords(currentSegments);
   currentSessionId = data.session_id;
   ipaGuard.reset();
   $("ipa-status").textContent = "";
