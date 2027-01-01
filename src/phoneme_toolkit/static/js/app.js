@@ -43,6 +43,7 @@ let currentPeaks = [];
 let currentBucketDurationS = 0;
 let currentRawWords = [];
 let currentSessionId = null;
+let currentTranscriptText = "";
 const SCROLL_SYNC_EPSILON_PX = 1;
 let syncingScroll = false;
 let isBusy = false;
@@ -146,7 +147,9 @@ annotations.subscribe(() => {
   editCountReadout.hidden = count === 0;
   editCountReadout.textContent = count === 1 ? "1 edit" : `${count} edits`;
   resetEditsBtn.disabled = count === 0;
-  $("transcript-text").textContent = annotations.getTranscriptText() || "(No speech detected)";
+  const hasWordEdits = annotations.getErrorSpans().some((span) => span.source === "word");
+  const displayText = hasWordEdits ? annotations.getTranscriptText() : currentTranscriptText;
+  $("transcript-text").textContent = displayText || "(No speech detected)";
   drawTimeline();
 });
 
@@ -328,7 +331,8 @@ function renderResult(data) {
   $("result-filename").textContent = data.filename;
   $("result-stats").textContent = `${transcript.language} · ${waveform.duration.toFixed(2)}s · ${transcript.model_size}`;
   audioEl.src = `/api/audio/${encodeURIComponent(data.session_id)}`;
-  $("transcript-text").textContent = transcript.text || "(No speech detected)";
+  currentTranscriptText = transcript.text || "";
+  $("transcript-text").textContent = currentTranscriptText || "(No speech detected)";
   closeEditors();
   selection.clear();
   currentPeaks = waveform.peaks || [];

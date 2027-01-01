@@ -200,7 +200,7 @@ export class AnnotationStore {
     return this._words.map((entry) => entry.edited.trim()).filter(Boolean).join(" ");
   }
 
-  /** Return deduplicated error spans (`{ start, end, source, original, edited }`) for export. */
+  /** Return all modified word and IPA spans (`{ start, end, source, original, edited }`) for export. */
   getErrorSpans() {
     const spans = [];
     for (const entry of this._words) {
