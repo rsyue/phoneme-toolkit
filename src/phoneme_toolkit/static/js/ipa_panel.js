@@ -62,6 +62,8 @@ export function renderIpaPanel(canvas, tokens, timeline) {
     label: item.ipa,
     start: item.start,
     end: item.end,
+    modified: Boolean(item.modified),
+    linkedModified: Boolean(item.linkedModified),
   }));
   renderTokenTrack(canvas, mapped, timeline, {
     height: 58,

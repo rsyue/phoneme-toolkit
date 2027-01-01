@@ -1,4 +1,6 @@
+import { AnnotationStore } from "./annotations.js";
 import { fetchIpa, fetchModels, transcribeAudio } from "./api.js";
+import { InlineSpanEditor } from "./editor.js";
 import { IpaRequestGuard, renderIpaPanel } from "./ipa_panel.js";
 import { PlaybackController, drawOverlay } from "./player.js";
 import { MicrophoneRecorder } from "./recorder.js";
@@ -30,16 +32,17 @@ const selEndInput = $("sel-end-input");
 const playSelBtn = $("play-sel-btn");
 const clearSelBtn = $("clear-sel-btn");
 const loopBtn = $("loop-btn");
+const editCountReadout = $("edit-count-readout");
+const resetEditsBtn = $("reset-edits-btn");
 
 const timeline = new TimelineState();
 const selection = new SelectionState();
+const annotations = new AnnotationStore();
 const ipaGuard = new IpaRequestGuard();
 let currentPeaks = [];
 let currentBucketDurationS = 0;
-let currentWords = [];
 let currentRawWords = [];
 let currentSessionId = null;
-let currentIpa = [];
 const SCROLL_SYNC_EPSILON_PX = 1;
 let syncingScroll = false;
 let isBusy = false;
@@ -87,6 +90,31 @@ function syncSelectionInputs() {
 
 const player = new PlaybackController(audioEl, timeline, selection, drawTimeline);
 
+const wordEditor = new InlineSpanEditor({
+  canvas: textCanvas,
+  container: $("text-body"),
+  timeline,
+  getTokens: () => annotations.getAnnotatedWords(),
+  onCommit: (idx, value) => annotations.editWord(idx, value),
+  onOpen: () => audioEl.pause(),
+  ariaLabel: "Edit word transcription",
+});
+
+const ipaEditor = new InlineSpanEditor({
+  canvas: ipaCanvas,
+  container: $("ipa-body"),
+  timeline,
+  getTokens: () => annotations.getAnnotatedIpa().map((t) => ({ ...t, label: t.ipa })),
+  onCommit: (idx, value) => annotations.editIpa(idx, value),
+  onOpen: () => audioEl.pause(),
+  ariaLabel: "Edit IPA span",
+});
+
+function closeEditors() {
+  wordEditor.close(false);
+  ipaEditor.close(false);
+}
+
 function drawTimeline() {
   $("zoom-readout").textContent = `${Math.round(timeline.pxPerSec)} px/s`;
   $("playhead-readout").textContent = `${player.currentTime().toFixed(3)}s`;
@@ -96,23 +124,36 @@ function drawTimeline() {
   scrollEl.scrollLeft = timeline.scrollLeft;
   syncingScroll = false;
   const now = player.currentTime();
+  const modifiedRanges = annotations.getModifiedRanges();
   if (!$("waveform-panel").classList.contains("is-hidden") && !$("waveform-body").classList.contains("is-collapsed")) {
-    renderWaveform(waveformCanvas, currentPeaks, timeline, currentBucketDurationS);
+    renderWaveform(waveformCanvas, currentPeaks, timeline, currentBucketDurationS, modifiedRanges);
     drawOverlay(waveformCanvas, now, selection, timeline);
   }
   if (!$("text-panel").classList.contains("is-hidden") && !$("text-body").classList.contains("is-collapsed")) {
-    renderTokenTrack(textCanvas, currentWords, timeline);
+    renderTokenTrack(textCanvas, annotations.getAnnotatedWords(), timeline);
     drawOverlay(textCanvas, now, selection, timeline);
   }
   if (!$("ipa-panel").classList.contains("is-hidden") && !$("ipa-body").classList.contains("is-collapsed")) {
-    renderIpaPanel(ipaCanvas, currentIpa, timeline);
+    renderIpaPanel(ipaCanvas, annotations.getAnnotatedIpa(), timeline);
     drawOverlay(ipaCanvas, now, selection, timeline);
   }
   renderRuler(rulerCanvas, timeline);
   drawOverlay(rulerCanvas, now, selection, timeline);
 }
 
-timeline.subscribe(drawTimeline);
+annotations.subscribe(() => {
+  const count = annotations.modifiedCount();
+  editCountReadout.hidden = count === 0;
+  editCountReadout.textContent = count === 1 ? "1 edit" : `${count} edits`;
+  resetEditsBtn.disabled = count === 0;
+  $("transcript-text").textContent = annotations.getTranscriptText() || "(No speech detected)";
+  drawTimeline();
+});
+
+timeline.subscribe(() => {
+  closeEditors();
+  drawTimeline();
+});
 selection.subscribe(() => {
   const active = selection.hasRange();
   playSelBtn.disabled = !active;
@@ -132,7 +173,7 @@ async function ensureIpaLoaded() {
   const mode = $("ipa-mode-select").value || "g2p";
   const key = `${currentSessionId}:${mode}`;
   if ((mode === "g2p" && !currentRawWords.length) || (mode === "acoustic" && !currentSessionId)) {
-    currentIpa = [];
+    annotations.clearIpaEdits();
     $("ipa-status").textContent = "";
     drawTimeline();
     return;
@@ -149,35 +190,37 @@ async function ensureIpaLoaded() {
       return;
     }
     if (!ipaGuard.markLoaded(req.id, key)) return;
-    currentIpa = payload.tokens || [];
+    annotations.setIpa(payload.tokens || []);
     $("ipa-status").textContent = "";
     drawTimeline();
   } catch (err) {
     if (!ipaGuard.isCurrent(req.id)) return;
     ipaGuard.clearInFlight(req.id);
     if (err?.name === "AbortError" || $("ipa-panel").classList.contains("is-hidden")) return;
-    currentIpa = [];
+    annotations.clearIpaEdits();
     $("ipa-status").textContent = err.message;
     drawTimeline();
   }
 }
 
 $("ipa-mode-select").addEventListener("change", () => {
+  closeEditors();
   ipaGuard.reset();
-  currentIpa = [];
+  annotations.clearIpaEdits();
   $("ipa-status").textContent = "";
   if (!$("ipa-panel").classList.contains("is-hidden")) ensureIpaLoaded();
   drawTimeline();
 });
 
 $("toggle-ipa-btn").addEventListener("click", async () => {
+  closeEditors();
   const panel = $("ipa-panel");
   const hidden = panel.classList.toggle("is-hidden");
   $("toggle-ipa-btn").classList.toggle("is-active", !hidden);
   $("toggle-ipa-btn").setAttribute("aria-pressed", String(!hidden));
   if (hidden) {
     ipaGuard.reset();
-    currentIpa = [];
+    annotations.clearIpaEdits();
     $("ipa-status").textContent = "";
   } else {
     await ensureIpaLoaded();
@@ -211,6 +254,10 @@ playPauseBtn.addEventListener("click", () => player.togglePlayPause());
 playSelBtn.addEventListener("click", () => player.playSelection());
 clearSelBtn.addEventListener("click", () => selection.clear());
 loopBtn.addEventListener("click", () => selection.setLoop(!selection.loop));
+resetEditsBtn.addEventListener("click", () => {
+  closeEditors();
+  annotations.resetEdits();
+});
 audioEl.addEventListener("play", drawTimeline);
 audioEl.addEventListener("pause", drawTimeline);
 document.addEventListener("keydown", (e) => {
@@ -282,13 +329,13 @@ function renderResult(data) {
   $("result-stats").textContent = `${transcript.language} · ${waveform.duration.toFixed(2)}s · ${transcript.model_size}`;
   audioEl.src = `/api/audio/${encodeURIComponent(data.session_id)}`;
   $("transcript-text").textContent = transcript.text || "(No speech detected)";
+  closeEditors();
   selection.clear();
   currentPeaks = waveform.peaks || [];
   currentBucketDurationS = waveform.bucket_duration_s || 0;
   currentRawWords = transcript.segments.flatMap((seg) => seg.words);
-  currentWords = currentRawWords.map((w) => ({ label: w.word, start: w.start, end: w.end }));
+  annotations.setWords(transcript.segments);
   currentSessionId = data.session_id;
-  currentIpa = [];
   ipaGuard.reset();
   $("ipa-status").textContent = "";
   timeline.setDuration(waveform.duration, Math.max(1, workspace.clientWidth));
@@ -352,6 +399,7 @@ for (const btn of document.querySelectorAll("[data-panel]")) {
   });
 }
 new ResizeObserver(() => {
+  closeEditors();
   if (!$("result-section").hidden) timeline.setViewportWidth(Math.max(1, workspace.clientWidth));
 }).observe(workspace);
 

@@ -26,10 +26,11 @@ export function renderTokenTrack(canvas, tokens, timeline, opts = {}) {
     const w = Math.max(1, Math.min(width, x1) - drawX);
     const fullW = Math.max(1, x1 - x0);
 
-    ctx.fillStyle = i % 2 === 0 ? fillEven : fillOdd;
+    const isHighlighted = Boolean(tok.modified || tok.linkedModified);
+    ctx.fillStyle = isHighlighted ? "#4a1b20" : i % 2 === 0 ? fillEven : fillOdd;
     ctx.fillRect(drawX, 6, w, height - 12);
-    ctx.strokeStyle = border;
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = isHighlighted ? "#e5484d" : border;
+    ctx.lineWidth = isHighlighted ? 1.5 : 1;
     ctx.strokeRect(drawX + 0.5, 6.5, Math.max(0, w - 1), height - 13);
 
     if (fullW >= 18) {
@@ -37,7 +38,7 @@ export function renderTokenTrack(canvas, tokens, timeline, opts = {}) {
       ctx.beginPath();
       ctx.rect(drawX + 3, 6, Math.max(0, w - 6), height - 12);
       ctx.clip();
-      ctx.fillStyle = textColor;
+      ctx.fillStyle = isHighlighted ? "#ffd6d9" : textColor;
       ctx.fillText(tok.label, (x0 + x1) / 2, height / 2);
       ctx.restore();
     }

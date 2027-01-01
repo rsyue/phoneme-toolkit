@@ -69,7 +69,7 @@ audio { width: 100%; }
 .track-panel.is-hidden, .track-body.is-collapsed { display: none; }
 .track-header { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; background: #181d27; border-bottom: 1px solid #222938; }
 .collapse-btn { background: transparent; border: none; color: var(--text); font-size: 0.82rem; font-weight: 600; cursor: pointer; padding: 2px 4px; }
-.track-body, .ruler-row { width: 100%; line-height: 0; }
+.track-body, .ruler-row { width: 100%; line-height: 0; position: relative; }
 .track-canvas { display: block; width: 100%; }
 .waveform-canvas { height: 112px; }
 .text-canvas { height: 58px; }
@@ -81,3 +81,9 @@ audio { width: 100%; }
 .track-canvas { cursor: crosshair; touch-action: none; }
 .ipa-status { font-size: 0.76rem; color: var(--muted); }
 .mode-select { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px; font-size: 0.76rem; }
+.inline-span-editor {
+  position: absolute; top: 8px; height: 42px; z-index: 5;
+  background: #2b1518; color: #fff; border: 2px solid var(--danger);
+  border-radius: 4px; padding: 2px 6px; font-size: 0.88rem; text-align: center;
+  outline: none; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
