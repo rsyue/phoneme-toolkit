@@ -1,14 +1,43 @@
-"""Tests validating macOS and Linux installer scripts, launchers, and packaging."""
+"""Tests validating macOS, Linux, and Windows installers and release build workflow."""
 
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml  # type: ignore[import-untyped]  # PyYAML does not bundle type stubs
+from _workflow_helpers import SHA_PIN_RE
 
 ROOT = Path(__file__).resolve().parents[1]
 MACOS_DIR = ROOT / "installers/macos"
 LINUX_DIR = ROOT / "installers/linux"
+WINDOWS_DIR = ROOT / "installers/windows"
+INSTALLERS_WORKFLOW = ROOT / ".github/workflows/build-installers.yml"
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # PyYAML lacks bundled type stubs
+    """YAML SafeLoader that rejects duplicate mapping keys at any nesting level."""
+
+
+def _construct_unique_mapping(
+    loader: _UniqueKeyLoader,
+    node: yaml.MappingNode,
+    deep: bool = False,
+) -> dict[Any, Any]:
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise ValueError(f"Duplicate YAML mapping key: {key!r}")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
 
 
 def _require_bash() -> str:
@@ -82,3 +111,81 @@ def test_linux_installer_and_self_extracting_bundle(tmp_path: Path) -> None:
         [bash, "-n", str(bundles[0])], capture_output=True, text=True, check=False
     )
     assert syntax.returncode == 0, syntax.stderr
+
+
+def test_windows_installer_script_and_launchers() -> None:
+    iss = (WINDOWS_DIR / "phoneme-toolkit.iss").read_text(encoding="utf-8")
+    for token in (
+        r"DefaultDirName={localappdata}\PhonemeToolkit",
+        "PrivilegesRequired=lowest",
+        r"SetupIconFile=..\..\src\phoneme_toolkit\static\favicon.ico",
+        r"WizardImageFile=build\wizard-banner.bmp",
+        r"WizardSmallImageFile=build\wizard-small.bmp",
+        r"..\..\docs\images\logo.png",
+        "https://astral.sh/uv/install.ps1",
+        "MsgBox(",
+        "MB_YESNO",
+        "powershell.exe",
+        r"{autodesktop}\Phoneme Toolkit",
+        "-NoExit -ExecutionPolicy Bypass -File",
+        r"{app}\launch.ps1",
+        r"{app}\setup_env.ps1",
+    ):
+        assert token in iss, f"Missing {token!r} in phoneme-toolkit.iss"
+
+    setup_ps1 = (WINDOWS_DIR / "setup_env.ps1").read_text(encoding="utf-8")
+    assert "uv" in setup_ps1
+    assert "venv --python 3.12" in setup_ps1
+    assert "pip install --python" in setup_ps1
+    assert "phoneme-toolkit" in setup_ps1
+
+    launch_ps1 = (WINDOWS_DIR / "launch.ps1").read_text(encoding="utf-8")
+    assert r".venv\Scripts\phoneme-toolkit.exe" in launch_ps1
+    assert "serve" in launch_ps1
+
+    build_ps1 = (WINDOWS_DIR / "build_windows_installer.ps1").read_text(encoding="utf-8")
+    for token in (
+        "System.Drawing",
+        "wizard-banner.bmp",
+        "wizard-small.bmp",
+        "ISCC.exe",
+        "pyproject.toml",
+    ):
+        assert token in build_ps1, f"Missing {token!r} in build_windows_installer.ps1"
+
+
+def test_build_installers_workflow_security_and_structure() -> None:
+    workflow = yaml.load(INSTALLERS_WORKFLOW.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)  # noqa: S506 -- SafeLoader subclass
+    assert isinstance(workflow, dict)
+
+    # PyYAML parses bare `on:` as boolean True.
+    triggers = workflow.get("on", workflow.get(True))
+    assert isinstance(triggers, dict)
+    assert triggers["release"]["types"] == ["published"]
+    assert "workflow_dispatch" in triggers
+
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "concurrency" in workflow and workflow["concurrency"]["group"]
+
+    jobs = workflow["jobs"]
+    assert jobs["build-macos"]["runs-on"] == "macos-latest"
+    assert jobs["build-linux"]["runs-on"] == "ubuntu-latest"
+    assert jobs["build-windows"]["runs-on"] == "windows-latest"
+
+    attach = jobs["attach-release"]
+    assert set(attach["needs"]) == {"build-macos", "build-linux", "build-windows"}
+    assert attach["if"] == "github.event_name == 'release'"
+    assert attach["permissions"] == {"contents": "write"}
+
+    for job_name, job in jobs.items():
+        if job_name != "attach-release":
+            assert "permissions" not in job or job["permissions"] in (
+                {"contents": "read"},
+                {},
+            )
+        for step in job["steps"]:
+            uses = step.get("uses")
+            if uses is not None:
+                assert SHA_PIN_RE.match(uses), f"Unpinned action in {job_name}: {uses}"
+                if uses.startswith("actions/checkout@"):
+                    assert step.get("with", {}).get("persist-credentials") is False
