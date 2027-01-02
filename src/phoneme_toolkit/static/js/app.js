@@ -178,34 +178,41 @@ for (const canvas of [waveformCanvas, textCanvas, ipaCanvas, rulerCanvas]) {
   attachPointerInteraction(canvas, timeline, selection, (timeSec) => player.seekAndPlay(timeSec));
 }
 
-async function ensureIpaLoaded() {
+async function ensureIpaLoaded({ drawFallback = true } = {}) {
   const mode = $("ipa-mode-select").value || "g2p";
   const key = `${currentSessionId}:${mode}`;
   if ((mode === "g2p" && !currentRawWords.length) || (mode === "acoustic" && !currentSessionId)) {
     $("ipa-status").textContent = "";
-    if (!annotations.clearIpa()) drawTimeline();
-    return;
+    const cleared = annotations.clearIpa();
+    if (!cleared && drawFallback) {
+      drawTimeline();
+      return true;
+    }
+    return cleared;
   }
   const req = ipaGuard.begin(key);
-  if (!req) return;
+  if (!req) return false;
   $("ipa-status").textContent = mode === "acoustic" ? "Decoding acoustic phones..." : "Generating IPA...";
   try {
     const body = mode === "acoustic" ? { mode, session_id: currentSessionId } : { mode, words: currentRawWords };
     const payload = await fetchIpa(body, { signal: req.signal });
-    if (!ipaGuard.isCurrent(req.id)) return;
+    if (!ipaGuard.isCurrent(req.id)) return false;
     if ($("ipa-panel").classList.contains("is-hidden")) {
       ipaGuard.clearInFlight(req.id);
-      return;
+      return false;
     }
-    if (!ipaGuard.markLoaded(req.id, key)) return;
+    if (!ipaGuard.markLoaded(req.id, key)) return false;
+    closeEditors();
     $("ipa-status").textContent = "";
     annotations.setIpa(payload.tokens || []);
+    return true;
   } catch (err) {
-    if (!ipaGuard.isCurrent(req.id)) return;
+    if (!ipaGuard.isCurrent(req.id)) return false;
     ipaGuard.clearInFlight(req.id);
-    if (err?.name === "AbortError" || $("ipa-panel").classList.contains("is-hidden")) return;
+    if (err?.name === "AbortError" || $("ipa-panel").classList.contains("is-hidden")) return false;
     $("ipa-status").textContent = err.message;
     if (!annotations.clearIpa()) drawTimeline();
+    return true;
   }
 }
 
@@ -214,8 +221,11 @@ $("ipa-mode-select").addEventListener("change", () => {
   ipaGuard.reset();
   $("ipa-status").textContent = "";
   const cleared = annotations.clearIpa();
-  if (!$("ipa-panel").classList.contains("is-hidden")) ensureIpaLoaded();
-  if (!cleared) drawTimeline();
+  if (!$("ipa-panel").classList.contains("is-hidden")) {
+    ensureIpaLoaded({ drawFallback: !cleared });
+  } else if (!cleared) {
+    drawTimeline();
+  }
 });
 
 $("toggle-ipa-btn").addEventListener("click", async () => {
@@ -230,7 +240,7 @@ $("toggle-ipa-btn").addEventListener("click", async () => {
     $("ipa-status").textContent = "";
     emitted = annotations.clearIpa();
   } else {
-    await ensureIpaLoaded();
+    emitted = await ensureIpaLoaded({ drawFallback: true });
   }
   if (!emitted) drawTimeline();
 });
@@ -326,8 +336,13 @@ document.addEventListener("keydown", (e) => {
   } else if (e.code === "Escape") selection.clear();
 });
 
+function closeEditorForPanel(id) {
+  if (id === "text-panel" || id === "text-body") wordEditor.close(false);
+  else if (id === "ipa-panel" || id === "ipa-body") ipaEditor.close(false);
+}
+
 function setPanelCollapsed(bodyId, btn, collapsed) {
-  closeEditors();
+  if (collapsed) closeEditorForPanel(bodyId);
   $(bodyId).classList.toggle("is-collapsed", collapsed);
   btn.setAttribute("aria-expanded", String(!collapsed));
   btn.textContent = `${collapsed ? "▸" : "▾"} ${btn.textContent.slice(2)}`;
@@ -398,7 +413,7 @@ function renderResult(data) {
   currentSessionId = data.session_id;
   ipaGuard.reset();
   $("ipa-status").textContent = "";
-  timeline.setDuration(waveform.duration, Math.max(1, workspace.clientWidth));
+  timeline.setDuration(waveform.duration, Math.max(1, workspace.clientWidth), false);
   annotations.setWords(currentSegments);
   if (!$("ipa-panel").classList.contains("is-hidden")) ensureIpaLoaded();
 }
@@ -452,9 +467,9 @@ for (const btn of document.querySelectorAll("[data-collapse]")) {
 }
 for (const btn of document.querySelectorAll("[data-panel]")) {
   btn.addEventListener("click", () => {
-    closeEditors();
     const panel = $(btn.dataset.panel);
     const hidden = panel.classList.toggle("is-hidden");
+    if (hidden) closeEditorForPanel(btn.dataset.panel);
     btn.classList.toggle("is-active", !hidden);
     btn.setAttribute("aria-pressed", String(!hidden));
     drawTimeline();

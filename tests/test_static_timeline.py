@@ -113,13 +113,16 @@ def _run_node_module(script: str) -> None:
     assert res.returncode == 0, res.stderr
 
 
+def _js_module_urls(*names: str) -> dict[str, str]:
+    js_dir = Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js"
+    return {name: json.dumps((js_dir / f"{name}.js").as_uri()) for name in names}
+
+
 def test_static_js_state_helpers() -> None:
     """Verify timeline, selection, playback, IPA guard, API error, and clock JS helpers."""
-    js_dir = Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js"
-    urls = {
-        k: json.dumps((js_dir / f"{k}.js").as_uri())
-        for k in ("annotations", "timeline", "player", "selection", "ipa_panel", "api", "recorder")
-    }
+    urls = _js_module_urls(
+        "annotations", "timeline", "player", "selection", "ipa_panel", "api", "recorder"
+    )
     script = "\n".join(
         [
             "import assert from 'node:assert/strict';",
@@ -212,11 +215,7 @@ def test_static_js_state_helpers() -> None:
 
 def test_annotation_store_and_editor_lifecycle() -> None:
     """Verify AnnotationStore edge invariants and InlineSpanEditor lifecycle in Node."""
-    js_dir = Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js"
-    urls = {
-        k: json.dumps((js_dir / f"{k}.js").as_uri())
-        for k in ("annotations", "editor", "timeline", "waveform_panel")
-    }
+    urls = _js_module_urls("annotations", "editor", "timeline", "waveform_panel")
     script = "\n".join(
         [
             "import assert from 'node:assert/strict';",
@@ -229,12 +228,16 @@ def test_annotation_store_and_editor_lifecycle() -> None:
             "assert.equal(spansOverlap(0, 0.5 + 1e-7, 0.5, 1.0), false);",
             "assert.equal(spansOverlap(0, 0.5 + 1e-5, 0.5, 1.0), true);",
             "assert.equal(spansOverlap(0.5, 0.5, 0.5, 1.0), false);",
-            "const sampleToks = [{ start: 0.1, end: 0.4, label: 'a' }];",
+            "assert.equal(spansOverlap(0.5, 0.5, 0.0, 1.0), false);",
+            "assert.equal(spansOverlap(1.2, 0.8, 0.0, 2.0), false);",
+            "assert.equal(spansOverlap(0, Infinity, 0, 1), false);",
+            "const sampleToks = [null, { start: NaN, end: 1 }, { start: 0.1, end: 0.4, label: 'a' }];",
+            "assert.equal(findTokenAtTime(sampleToks, -0.1), -1);",
             "assert.equal(findTokenAtTime(sampleToks, NaN), -1);",
             "assert.equal(findTokenAtTime(sampleToks, Infinity), -1);",
             "assert.equal(findTokenAtTime([], 0.2), -1);",
             "assert.equal(findTokenAtTime(null, 0.2), -1);",
-            "assert.equal(findTokenAtTime(sampleToks, 0.1), 0);",
+            "assert.equal(findTokenAtTime(sampleToks, 0.1), 2);",
             "assert.equal(findTokenAtTime(sampleToks, 0.4), -1);",
             "// AnnotationStore edge invariants",
             "const store = new AnnotationStore();",
@@ -242,9 +245,11 @@ def test_annotation_store_and_editor_lifecycle() -> None:
             "store.setWords([{ id: 7, words: [{ word: 'hello', start: 0, end: 0.5 }, { word: 'world', start: 0.5, end: 1.0 }] }]);",
             "store.setIpa([{ text: 'hello', ipa: 'həloʊ', start: 0, end: 0.5 }]);",
             "emits = 0;",
-            "assert.equal(store.editWord(-1, 'x'), false);",
-            "assert.equal(store.editWord(99, 'x'), false);",
-            "assert.equal(store.editWord(NaN, 'x'), false);",
+            "for (const badIdx of [-1, 99, NaN, 0.5, '0', '__proto__', 'constructor', 'length']) {",
+            "  assert.equal(store.editWord(badIdx, 'x'), false);",
+            "}",
+            "assert.equal(store.editWord(0, null), false);",
+            "assert.equal(store.editWord(0, undefined), false);",
             "assert.equal(store.editWord(0, 'hello'), false);",
             "assert.equal(emits, 0);",
             "assert.equal(store.editWord(0, 'hey'), true);",
@@ -281,44 +286,59 @@ def test_annotation_store_and_editor_lifecycle() -> None:
             "const children = [];",
             "const container = { append(el) { children.push(el); } };",
             "const tl = new TimelineState();",
-            "const toks = [{ start: 0, end: 1.0, label: 'alpha' }];",
+            "let toks = [{ start: 0, end: 1.0, label: 'alpha', original: 'alpha' }];",
             "const editor = new InlineSpanEditor({ canvas, container, timeline: tl, getTokens: () => toks, onOpen: () => { opens += 1; }, onCommit: (i, v) => commits.push([i, v]), ariaLabel: 'Edit word' });",
             "const mkEvt = (x) => ({ clientX: x, preventDefault() { this.pd = true; }, stopPropagation() { this.sp = true; } });",
             "canvasEm.emit('dblclick', mkEvt(50)); assert.equal(editor.isOpen, false);",
             "tl.setDuration(2, 200);",
             "canvasEm.emit('dblclick', mkEvt(150)); assert.equal(editor.isOpen, false);",
-            "canvasEm.emit('dblclick', mkEvt(50));",
-            "assert.equal(editor.isOpen, true); assert.equal(opens, 1); assert.equal(focused, 1); assert.equal(selected, 1);",
+            "const openEvt = mkEvt(50); canvasEm.emit('dblclick', openEvt);",
+            "assert.equal(openEvt.pd, true); assert.equal(openEvt.sp, true);",
+            "assert.equal(editor.isOpen, true); assert.equal(children.length, 1); assert.equal(opens, 1); assert.equal(focused, 1); assert.equal(selected, 1);",
             "let inp = created.at(-1);",
             "assert.equal(inp.className, 'inline-span-editor'); assert.equal(inp.value, 'alpha'); assert.equal(inp.attrs['aria-label'], 'Edit word');",
             "const spEvt = { code: 'Space', stopPropagation() { this.sp = true; } }; inp.emit('keydown', spEvt);",
             "assert.equal(spEvt.sp, true); assert.equal(editor.isOpen, true);",
             "inp.value = 'beta'; inp.emit('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });",
-            "assert.equal(editor.isOpen, false); assert.deepEqual(commits, [[0, 'beta']]);",
+            "assert.equal(editor.isOpen, false); assert.equal(removed, 1); assert.deepEqual(commits, [[0, 'beta']]);",
             "canvasEm.emit('dblclick', mkEvt(50)); inp = created.at(-1); inp.value = 'nope';",
+            "triggerBlurOnRemove = true;",
             "inp.emit('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });",
-            "assert.equal(editor.isOpen, false); assert.equal(commits.length, 1);",
+            "triggerBlurOnRemove = false;",
+            "assert.equal(editor.isOpen, false); assert.equal(removed, 2); assert.equal(commits.length, 1);",
             "canvasEm.emit('dblclick', mkEvt(50)); inp = created.at(-1); inp.value = 'gamma';",
             "triggerBlurOnRemove = true; inp.emit('blur'); triggerBlurOnRemove = false;",
-            "assert.equal(editor.isOpen, false); assert.deepEqual(commits, [[0, 'beta'], [0, 'gamma']]);",
-            "// IME Enter composition & zero-width canvas guards",
+            "assert.equal(editor.isOpen, false); assert.equal(removed, 3); assert.deepEqual(commits, [[0, 'beta'], [0, 'gamma']]);",
+            "// Stale token identity prevents committing to replaced token",
+            "canvasEm.emit('dblclick', mkEvt(50)); inp = created.at(-1); inp.value = 'stale';",
+            "toks = [{ start: 0, end: 1.0, label: 'replaced', original: 'replaced' }];",
+            "editor.close(true); assert.equal(commits.length, 2);",
+            "toks = [{ start: 0, end: 1.0, label: 'alpha', original: 'alpha' }];",
+            "// IME Enter & Escape composition, narrow viewport, and zero-width canvas guards",
             "canvasEm.emit('dblclick', mkEvt(50)); inp = created.at(-1); inp.value = 'pinyin';",
             "inp.emit('keydown', { key: 'Enter', isComposing: true, preventDefault() {}, stopPropagation() {} });",
             "assert.equal(editor.isOpen, true); assert.equal(commits.length, 2);",
             "inp.emit('keydown', { key: 'Enter', keyCode: 229, preventDefault() {}, stopPropagation() {} });",
             "assert.equal(editor.isOpen, true); assert.equal(commits.length, 2);",
+            "inp.emit('keydown', { key: 'Escape', isComposing: true, preventDefault() {}, stopPropagation() {} });",
+            "assert.equal(editor.isOpen, true); assert.equal(commits.length, 2);",
             "editor.close(false);",
+            "canvas.getBoundingClientRect = () => ({ left: 0, width: 40 });",
+            "canvasEm.emit('dblclick', mkEvt(10)); inp = created.at(-1);",
+            "assert.equal(inp.style.width, '40px'); editor.close(false);",
             "canvas.getBoundingClientRect = () => ({ left: 0, width: 0 });",
             "canvasEm.emit('dblclick', mkEvt(50)); assert.equal(editor.isOpen, false);",
-            "// renderWaveform reuses spansOverlap EPS tolerance",
-            "const rectColors = [];",
-            "const mockCtx = { fillStyle: '', strokeStyle: '', lineWidth: 1, fillRect(_x, _y, _w, _h) { rectColors.push(this.fillStyle); }, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, setTransform() {} };",
+            "// renderWaveform positional bar colors and spansOverlap EPS tolerance",
+            "const bars = [];",
+            "const mockCtx = { fillStyle: '', strokeStyle: '', lineWidth: 1, fillRect(x, _y, _w, h) { if (h < 100) bars.push({ x, color: this.fillStyle }); }, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, setTransform() {} };",
             "const wfCanvas = { width: 0, height: 0, clientWidth: 200, style: {}, getContext: () => mockCtx };",
             "globalThis.window = { devicePixelRatio: 1 };",
             "const wfTl = new TimelineState(); wfTl.setDuration(1.0, 200);",
             "renderWaveform(wfCanvas, [0.5, 0.5], wfTl, 0.5, [{ start: 0.5, end: 1.0 }]);",
-            "assert.ok(rectColors.includes('#4f8cff') && rectColors.includes('#ff5c6c'));",
-            "assert.equal(rectColors.filter((c) => c === '#ff5c6c').length, 1);",
+            "assert.deepEqual(bars, [{ x: 0, color: '#4f8cff' }, { x: 100, color: '#ff5c6c' }]);",
+            "bars.length = 0;",
+            "renderWaveform(wfCanvas, [0.5, 0.5], wfTl, 0.5, [{ start: 0.5 - 1e-7, end: 1.0 }]);",
+            "assert.deepEqual(bars, [{ x: 0, color: '#4f8cff' }, { x: 100, color: '#ff5c6c' }]);",
         ]
     )
     _run_node_module(script)
