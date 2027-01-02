@@ -1,10 +1,10 @@
 """Tests for building the standalone GitHub Pages README mirror."""
 
 import importlib.util
-import re
 from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]  # PyYAML does not bundle type stubs
+from _workflow_helpers import SHA_PIN_RE
 
 ROOT = Path(__file__).resolve().parents[1]
 _SPEC = importlib.util.spec_from_file_location(
@@ -13,8 +13,6 @@ _SPEC = importlib.util.spec_from_file_location(
 assert _SPEC is not None and _SPEC.loader is not None
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
-
-_SHA_PIN_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}\Z")
 
 
 def test_markdown_to_html_rewrites_relative_links_and_preserves_blocks() -> None:
@@ -30,7 +28,7 @@ def test_markdown_to_html_rewrites_relative_links_and_preserves_blocks() -> None
             "",
             "- item **one** with `code`",
             "",
-            "![logo](https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/logo.png)",
+            "![logo & mark](https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/logo.png)",
         ]
     )
     rendered = _MOD.markdown_to_html(sample)
@@ -40,10 +38,8 @@ def test_markdown_to_html_rewrites_relative_links_and_preserves_blocks() -> None
     assert 'href="#title"' in rendered
     assert 'class="language-python"' in rendered and "&lt;ok&gt;" in rendered
     assert "<strong>one</strong>" in rendered and "<code>code</code>" in rendered
-    assert (
-        '<img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/logo.png"'
-        in rendered
-    )
+    assert 'alt="logo &amp; mark"' in rendered
+    assert "&amp;amp;" not in rendered
 
 
 def test_rewrite_url_preserves_dotfiles_uses_raw_images_and_blocks_unsafe_schemes() -> None:
@@ -55,16 +51,24 @@ def test_rewrite_url_preserves_dotfiles_uses_raw_images_and_blocks_unsafe_scheme
         _MOD.rewrite_url("./.github/workflows/publish.yml")
         == "https://github.com/rsyue/phoneme-toolkit/blob/main/.github/workflows/publish.yml"
     )
-    assert _MOD.rewrite_url("javascript:alert(1)") == "#"
-    assert _MOD.rewrite_url("data:text/html,<script>alert(1)</script>") == "#"
-    assert _MOD.rewrite_url("vbscript:msgbox(1)") == "#"
+    for bad in (
+        "javascript:alert(1)",
+        "java\tscript:alert(1)",
+        "\x01javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+        "//evil.example/x",
+        "/etc/passwd",
+    ):
+        assert _MOD.rewrite_url(bad) == "#", bad
     safe_png = "data:image/png;base64,iVBORw0KGgo="
     assert _MOD.rewrite_url(safe_png) == safe_png
 
     md = "\n".join(
         [
             "![shot](docs/images/demo.png)",
-            '<img src="./docs/images/other.png" />',
+            "<img src='docs/images/other.png' onerror=\"alert(1)\" />",
+            '<p><a HREF="javascript:alert(1)">bad</a> <script>alert(2)</script></p>',
             '<p><a href="https://example.com/?a=1&amp;b=2">ok</a></p>',
         ]
     )
@@ -77,8 +81,27 @@ def test_rewrite_url_preserves_dotfiles_uses_raw_images_and_blocks_unsafe_scheme
         'src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/other.png"'
         in rendered
     )
+    assert "onerror" not in rendered
+    assert "<script" not in rendered
+    assert 'href="#"' in rendered
     assert 'href="https://example.com/?a=1&amp;b=2"' in rendered
     assert "&amp;amp;" not in rendered
+
+
+def test_nested_bullets_under_ordered_and_unclosed_code_fence() -> None:
+    md = "\n".join(
+        [
+            "1. **Step one**:",
+            "   - **Child**: nested",
+            "",
+            "```python",
+            "x = 1",
+        ]
+    )
+    rendered = _MOD.markdown_to_html(md)
+    assert "<ol>\n  <li><strong>Step one</strong>:\n  <ul>" in rendered
+    assert "<li><strong>Child</strong>: nested</li>" in rendered
+    assert '<pre><code class="language-python">x = 1</code></pre>' in rendered
 
 
 def test_nested_bullets_and_indented_code_fence_render_cleanly() -> None:
@@ -104,7 +127,7 @@ def test_build_page_renders_real_readme_without_relative_repo_links() -> None:
     page = _MOD.build_page(readme)
     assert 'rel="canonical" href="https://rsyue.github.io/phoneme-toolkit/"' in page
     assert 'property="og:image"' in page
-    assert 'rel="icon"' in page
+    assert 'rel="icon" type="image/png" sizes="64x64"' in page
     assert 'img[alt*="logo" i]' in page
     assert 'href="LICENSE"' not in page
     assert 'href="examples/sample.wav"' not in page
@@ -137,4 +160,7 @@ def test_mirror_pages_workflow_avoids_full_sync_and_serializes_pushes() -> None:
     assert "uv run --no-project python scripts/build_pages_mirror.py" in wf_text
     for step in data["jobs"]["mirror"]["steps"]:
         if "uses" in step:
-            assert _SHA_PIN_RE.fullmatch(step["uses"]), step["uses"]
+            assert SHA_PIN_RE.fullmatch(step["uses"]), step["uses"]
+        if step.get("with", {}).get("repository") == "rsyue/rsyue.github.io":
+            assert step["with"].get("persist-credentials") is False
+            assert "token" not in step["with"]

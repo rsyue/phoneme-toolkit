@@ -12,15 +12,19 @@ import tomllib
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 JS_DIR = ROOT / "src" / "phoneme_toolkit" / "static" / "js"
 _REL_IMG_RE = re.compile(r"""(?:src\s*=\s*["']|!\[[^\]]*\]\()(?:\./)?docs/images/""")
 _RAW_IMG_RE = re.compile(
-    r"https://raw\.githubusercontent\.com/rsyue/phoneme-toolkit/main/docs/images/([^\s\"')]+)"
+    r"https://raw\.githubusercontent\.com/rsyue/phoneme-toolkit/main/docs/images/([^\s\"')?#<>]+)"
 )
-_REQUIRED_STATIC = ("index.html", "styles.css", "favicon.png", "favicon.ico")
+_BRAND_ASSETS = ("favicon.png", "favicon.ico")
+_REQUIRED_STATIC = ("index.html", "styles.css", *_BRAND_ASSETS)
 _EXPECTED_CONSOLE_SCRIPTS = {"phoneme-toolkit": "phoneme_toolkit.cli:main"}
+_ENTRY_POINTS_RE = re.compile(r"^phoneme_toolkit-[^/]+\.dist-info/entry_points\.txt\Z")
+_MAX_ENTRY_POINTS_BYTES = 65536
 
 
 def _run(*cmd: str) -> None:
@@ -68,10 +72,14 @@ def _check_changelog_version(root: Path, version: str) -> str | None:
 def _check_raw_doc_images(root: Path, readme: str) -> list[str]:
     errors: list[str] = []
     images_dir = (root / "docs" / "images").resolve()
-    for rel in sorted(set(_RAW_IMG_RE.findall(readme))):
+    for raw_rel in sorted(set(_RAW_IMG_RE.findall(readme))):
+        rel = unquote(urlsplit(raw_rel).path)
+        if "\\" in rel or rel.startswith("/"):
+            errors.append(f"README.md references missing docs/images asset: {raw_rel}.")
+            continue
         candidate = (images_dir / rel).resolve()
         if not candidate.is_relative_to(images_dir) or not candidate.is_file():
-            errors.append(f"README.md references missing docs/images asset: {rel}.")
+            errors.append(f"README.md references missing docs/images asset: {raw_rel}.")
     return errors
 
 
@@ -91,18 +99,25 @@ def check_release_readiness(root: Path, expected_tag: str | None = None) -> list
     changelog_error = _check_changelog_version(root, version)
     if changelog_error is not None:
         errors.append(changelog_error)
-    for asset in ("favicon.png", "favicon.ico"):
+    for asset in _BRAND_ASSETS:
         if not (root / "src" / "phoneme_toolkit" / "static" / asset).is_file():
             errors.append(f"Missing static brand asset: {asset}.")
     return errors
 
 
 def _check_wheel_entry_points(zf: zipfile.ZipFile, names: set[str]) -> str | None:
-    ep = next((n for n in names if n.endswith(".dist-info/entry_points.txt")), None)
-    if ep is None:
-        return "entry_points.txt missing from wheel."
-    cfg = configparser.ConfigParser()
-    cfg.read_string(zf.read(ep).decode("utf-8"))
+    matches = sorted(n for n in names if _ENTRY_POINTS_RE.fullmatch(n))
+    if len(matches) != 1:
+        return f"Expected 1 top-level entry_points.txt in wheel, found {len(matches)}."
+    with zf.open(matches[0]) as fh:
+        raw = fh.read(_MAX_ENTRY_POINTS_BYTES + 1)
+    if len(raw) > _MAX_ENTRY_POINTS_BYTES:
+        return "entry_points.txt exceeds maximum expected size."
+    cfg = configparser.ConfigParser(interpolation=None)
+    try:
+        cfg.read_string(raw.decode("utf-8"))
+    except (configparser.Error, UnicodeDecodeError) as exc:
+        return f"Malformed entry_points.txt in wheel: {exc}."
     if not cfg.has_section("console_scripts"):
         return "console_scripts section missing from entry_points.txt."
     actual = dict(cfg["console_scripts"])
@@ -124,11 +139,16 @@ def verify_wheel(dist_dir: Path, root: Path = ROOT) -> list[str]:
             target = f"phoneme_toolkit/static/{asset}"
             if target not in names:
                 errors.append(f"Missing static asset in wheel: {target}.")
-        for js in sorted(js_dir.glob("*.js")):
-            target = f"phoneme_toolkit/static/js/{js.name}"
+        for js in sorted(js_dir.rglob("*.js")):
+            rel_js = js.relative_to(js_dir).as_posix()
+            target = f"phoneme_toolkit/static/js/{rel_js}"
             if target not in names:
                 errors.append(f"Missing JS asset in wheel: {target}.")
-        if any(n.startswith("scripts/") or n.endswith("tasks.py") for n in names):
+        if any(
+            n.startswith(("scripts/", "tests/"))
+            or n.endswith(("tasks.py", "build_pages_mirror.py"))
+            for n in names
+        ):
             errors.append("Developer scripts leaked into wheel.")
         ep_error = _check_wheel_entry_points(zf, names)
         if ep_error is not None:

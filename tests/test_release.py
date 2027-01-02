@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 import yaml  # type: ignore[import-untyped]  # PyYAML does not bundle type stubs
+from _workflow_helpers import SHA_PIN_RE
 
 ROOT = Path(__file__).resolve().parents[1]
 _SPEC = importlib.util.spec_from_file_location("tasks", ROOT / "scripts/tasks.py")
@@ -16,8 +17,6 @@ assert _SPEC is not None and _SPEC.loader is not None
 _TASKS = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_TASKS)
 
-_SEGMENT = r"(?!(?:\.\.?)(?:/|@))[A-Za-z0-9_.-]+"
-_SHA_PIN_RE = re.compile(rf"{_SEGMENT}/{_SEGMENT}(?:/{_SEGMENT})*@[0-9a-f]{{40}}\Z")
 _ALLOWED_REPO_URLS = frozenset(
     {
         "https://test.pypi.org/legacy/",
@@ -222,7 +221,7 @@ def _check_uses_pins(workflow: dict[str, Any]) -> list[str]:
     return [
         f"Action reference is not pinned to a 40-hex commit SHA: {ref}."
         for ref in uses_refs
-        if not _SHA_PIN_RE.fullmatch(ref)
+        if not SHA_PIN_RE.fullmatch(ref)
     ]
 
 
@@ -311,9 +310,14 @@ def test_repo_passes_release_readiness_check() -> None:
 
 def test_release_check_catches_tag_mismatch_and_relative_images(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.2.3"\n', encoding="utf-8")
+    (tmp_path / "docs/images").mkdir(parents=True)
+    (tmp_path / "docs/images/real.png").write_bytes(b"png")
     (tmp_path / "README.md").write_text(
         "![Logo](./docs/images/logo.png)\n"
-        "![Missing](https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/nope.png)\n",
+        "![Ok](https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/real.png?raw=true)\n"
+        "![Missing](https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/nope.png)\n"
+        "![Traversal](https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/%2e%2e/pyproject.toml)\n"
+        "![DotDot](https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/../pyproject.toml)\n",
         encoding="utf-8",
     )
     (tmp_path / "CHANGELOG.md").write_text("## [1.2.30] - 2027-01-01\n", encoding="utf-8")
@@ -325,19 +329,24 @@ def test_release_check_catches_tag_mismatch_and_relative_images(tmp_path: Path) 
     assert any("does not match" in e for e in errors)
     assert any("relative docs/images/" in e for e in errors)
     assert any("missing docs/images asset: nope.png" in e for e in errors)
+    assert any("%2e%2e" in e for e in errors)
+    assert any("../pyproject.toml" in e for e in errors)
+    assert not any("real.png" in e for e in errors)
     assert any("CHANGELOG.md does not mention version 1.2.3" in e for e in errors)
     assert any("favicon.ico" in e for e in errors)
 
 
 def test_verify_wheel_validates_assets_and_entry_points(tmp_path: Path) -> None:
-    js_dir = tmp_path / "src/phoneme_toolkit/static/js"
-    js_dir.mkdir(parents=True)
-    (js_dir / "app.js").write_text("", encoding="utf-8")
+    js_sub = tmp_path / "src/phoneme_toolkit/static/js/sub"
+    js_sub.mkdir(parents=True)
+    (js_sub / "mod.js").write_text("", encoding="utf-8")
     dist_dir = tmp_path / "dist"
     dist_dir.mkdir()
+    assert any("found 0" in e for e in _TASKS.verify_wheel(dist_dir, root=tmp_path))
+
     whl = dist_dir / "phoneme_toolkit-1.0.0-py3-none-any.whl"
     with zipfile.ZipFile(whl, "w") as zf:
-        for asset in ("index.html", "styles.css", "favicon.png", "favicon.ico", "js/app.js"):
+        for asset in ("index.html", "styles.css", "favicon.png", "favicon.ico", "js/sub/mod.js"):
             zf.writestr(f"phoneme_toolkit/static/{asset}", "ok")
         zf.writestr(
             "phoneme_toolkit-1.0.0.dist-info/entry_points.txt",
@@ -348,10 +357,30 @@ def test_verify_wheel_validates_assets_and_entry_points(tmp_path: Path) -> None:
     bad_whl = dist_dir / "phoneme_toolkit-1.0.0-py3-none-any.whl"
     with zipfile.ZipFile(bad_whl, "w") as zf:
         zf.writestr("scripts/tasks.py", "")
+        zf.writestr("phoneme_toolkit-1.0.0.dist-info/entry_points.txt", "not an ini file")
     errors = _TASKS.verify_wheel(dist_dir, root=tmp_path)
     assert any("favicon.png" in e for e in errors)
+    assert any("js/sub/mod.js" in e for e in errors)
     assert any("scripts leaked" in e for e in errors)
-    assert any("entry_points.txt missing" in e for e in errors)
+    assert any("Malformed entry_points.txt" in e for e in errors)
+
+    with zipfile.ZipFile(bad_whl, "w") as zf:
+        zf.writestr("phoneme_toolkit-1.0.0.dist-info/entry_points.txt", "[other]\na = b\n")
+    assert any(
+        "console_scripts section missing" in e for e in _TASKS.verify_wheel(dist_dir, root=tmp_path)
+    )
+
+    with zipfile.ZipFile(bad_whl, "w") as zf:
+        zf.writestr(
+            "phoneme_toolkit-1.0.0.dist-info/entry_points.txt",
+            "[console_scripts]\nphoneme-toolkit = other:main\n",
+        )
+    assert any(
+        "Unexpected console_scripts" in e for e in _TASKS.verify_wheel(dist_dir, root=tmp_path)
+    )
+
+    (dist_dir / "phoneme_toolkit-1.0.1-py3-none-any.whl").write_bytes(b"")
+    assert any("found 2" in e for e in _TASKS.verify_wheel(dist_dir, root=tmp_path))
 
 
 def test_release_check_catches_missing_changelog_and_favicon_png(tmp_path: Path) -> None:
