@@ -65,6 +65,10 @@ def test_timeline_static_assets_and_panel_markup() -> None:
             assert dom_id in html
         css = client.get("/static/styles.css")
         assert css.status_code == 200 and len(css.text) > 50
+        assert 'href="/static/favicon.png"' in html and 'href="/static/favicon.ico"' in html
+        for icon in ("favicon.png", "favicon.ico"):
+            icon_res = client.get(f"/static/{icon}")
+            assert icon_res.status_code == 200 and len(icon_res.content) > 50
         for module in (
             "annotations.js",
             "api.js",

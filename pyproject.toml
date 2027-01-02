@@ -39,6 +39,8 @@ openai-whisper = ["openai-whisper>=20240930"]
 [project.urls]
 Homepage = "https://github.com/rsyue/phoneme-toolkit"
 Repository = "https://github.com/rsyue/phoneme-toolkit"
+Documentation = "https://github.com/rsyue/phoneme-toolkit#readme"
+Changelog = "https://github.com/rsyue/phoneme-toolkit/blob/main/CHANGELOG.md"
 Issues = "https://github.com/rsyue/phoneme-toolkit/issues"
 
 [dependency-groups]
