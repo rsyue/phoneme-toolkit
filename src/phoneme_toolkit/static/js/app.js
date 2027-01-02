@@ -6,6 +6,7 @@ import { PlaybackController, drawOverlay } from "./player.js";
 import { MicrophoneRecorder } from "./recorder.js";
 import { renderRuler } from "./ruler.js";
 import { SelectionState, attachPointerInteraction } from "./selection.js";
+import { initSettingsDialog } from "./settings.js";
 import { renderTokenTrack } from "./text_panel.js";
 import { TimelineState } from "./timeline.js";
 import { renderWaveform } from "./waveform_panel.js";
@@ -505,3 +506,4 @@ dropZone.addEventListener("drop", (e) => {
   if (file) submitAudio(file, file.name);
 });
 loadModels();
+initSettingsDialog({ onStatus: setStatus });
