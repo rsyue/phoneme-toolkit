@@ -67,7 +67,12 @@ from phoneme_toolkit.sessions import (
     stream_upload_to_store,
     validate_positive_int,
 )
-from phoneme_toolkit.updater import EXTRAS_CATALOG, check_for_updates, install_packages
+from phoneme_toolkit.updater import (
+    EXTRAS_CATALOG,
+    InstallInProgressError,
+    check_for_updates,
+    install_packages,
+)
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -410,20 +415,11 @@ def _register_routes(
 
     @app.get("/api/models", response_model=ModelsResponse)
     async def list_models() -> ModelsResponse:
-        hw = get_hardware_info()
         return ModelsResponse(
             models=list(WhisperModelSize),
             available_backends=await run_in_threadpool(available_backends),
             acoustic_available=acoustic_ipa.is_acoustic_available(),
-            hardware=HardwareSummary(
-                platform_label=hw.platform_label,
-                torch_device=hw.torch_device,
-                ctranslate2_device=hw.ctranslate2_device,
-                accelerator_name=hw.accelerator_name,
-                is_apple_silicon=hw.is_apple_silicon,
-                is_rocm=hw.is_rocm,
-                startup_message=hw.startup_message,
-            ),
+            hardware=_hardware_summary(),
         )
 
     @app.post("/api/transcribe", response_model=TranscribeResponse)
@@ -476,10 +472,22 @@ def _register_routes(
         return await run_in_threadpool(_resolve_export, payload, store, job_semaphore)
 
 
+def _hardware_summary() -> HardwareSummary:
+    hw = get_hardware_info()
+    return HardwareSummary(
+        platform_label=hw.platform_label,
+        torch_device=hw.torch_device,
+        ctranslate2_device=hw.ctranslate2_device,
+        accelerator_name=hw.accelerator_name,
+        is_apple_silicon=hw.is_apple_silicon,
+        is_rocm=hw.is_rocm,
+        startup_message=hw.startup_message,
+    )
+
+
 def _register_settings_routes(app: FastAPI) -> None:
     @app.get("/api/settings", response_model=SettingsResponse)
     async def get_settings() -> SettingsResponse:
-        hw = get_hardware_info()
         extras = [
             ExtraOption(
                 id=spec.extra_id,
@@ -492,15 +500,7 @@ def _register_settings_routes(app: FastAPI) -> None:
         ]
         return SettingsResponse(
             version=__version__,
-            hardware=HardwareSummary(
-                platform_label=hw.platform_label,
-                torch_device=hw.torch_device,
-                ctranslate2_device=hw.ctranslate2_device,
-                accelerator_name=hw.accelerator_name,
-                is_apple_silicon=hw.is_apple_silicon,
-                is_rocm=hw.is_rocm,
-                startup_message=hw.startup_message,
-            ),
+            hardware=_hardware_summary(),
             extras=extras,
         )
 
@@ -520,7 +520,7 @@ def _register_settings_routes(app: FastAPI) -> None:
     @app.post("/api/settings/install", response_model=InstallResponse)
     async def install_settings(payload: InstallRequest, request: Request) -> InstallResponse:
         client_host = (request.client.host if request.client else "").lower()
-        if client_host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        if client_host not in {"127.0.0.1", "::1", "localhost"}:
             raise HTTPException(
                 status_code=403, detail="Package installation is allowed only from loopback."
             )
@@ -532,6 +532,8 @@ def _register_settings_routes(app: FastAPI) -> None:
             result = await run_in_threadpool(
                 install_packages, upgrade=payload.upgrade, extras=payload.extras
             )
+        except InstallInProgressError as err:
+            raise HTTPException(status_code=409, detail=str(err)) from err
         except (ValueError, RuntimeError) as err:
             raise HTTPException(status_code=400, detail=str(err)) from err
         return InstallResponse(

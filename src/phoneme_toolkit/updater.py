@@ -23,9 +23,14 @@ logger = logging.getLogger(__name__)
 PACKAGE_NAME = "phoneme-toolkit"
 PYPI_JSON_URL = "https://pypi.org/pypi/phoneme-toolkit/json"
 PYPI_PROJECT_URL = "https://pypi.org/project/phoneme-toolkit/"
+MAX_PYPI_RESPONSE_BYTES = 1024 * 1024
 _RELEASE_VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+)*)")
 _INSTALL_LOCK = threading.Lock()
 ExtraId = Literal["acoustic", "openai-whisper"]
+
+
+class InstallInProgressError(RuntimeError):
+    """Raised when a package install or upgrade is requested while another is active."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,11 +113,18 @@ def check_for_updates(current_version: str, *, timeout_s: float = 5.0) -> Update
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310 -- fixed PyPI HTTPS endpoint
-            payload = json.loads(resp.read().decode("utf-8"))
+            raw_bytes = resp.read(MAX_PYPI_RESPONSE_BYTES + 1)
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as err:
         raise RuntimeError(f"Could not check PyPI for updates: {err}") from err
+    if len(raw_bytes) > MAX_PYPI_RESPONSE_BYTES:
+        raise RuntimeError("PyPI response exceeded maximum allowed size.")
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as err:
+        raise RuntimeError(f"Could not check PyPI for updates: {err}") from err
     info = payload.get("info") if isinstance(payload, dict) else None
-    latest = str(info.get("version", "")).strip() if isinstance(info, dict) else ""
+    raw_version = info.get("version") if isinstance(info, dict) else None
+    latest = raw_version.strip() if isinstance(raw_version, str) else ""
     if not latest:
         raise RuntimeError("PyPI response did not include a package version.")
     return UpdateCheckResult(
@@ -164,7 +176,7 @@ def install_packages(
     """Install a package upgrade and/or allowlisted extras via `uv pip` under a lock."""
     cmd = build_install_command(extras, upgrade=upgrade)
     if not _INSTALL_LOCK.acquire(blocking=False):
-        raise RuntimeError("Another package installation is already running.")
+        raise InstallInProgressError("Another package installation is already running.")
     try:
         logger.info("Running package update command: %s", " ".join(cmd))
         proc = subprocess.run(  # noqa: S603 -- fixed allowlisted uv pip argv, no shell

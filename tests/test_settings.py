@@ -16,11 +16,12 @@ from phoneme_toolkit.server import create_app
 
 
 class _FakeUrlResponse:
-    def __init__(self, payload: dict[str, Any]) -> None:
-        self._buf = io.BytesIO(json.dumps(payload).encode("utf-8"))
+    def __init__(self, payload: dict[str, Any] | bytes) -> None:
+        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+        self._buf = io.BytesIO(raw)
 
-    def read(self) -> bytes:
-        return self._buf.read()
+    def read(self, size: int = -1) -> bytes:
+        return self._buf.read(size)
 
     def __enter__(self) -> "_FakeUrlResponse":
         return self
@@ -43,6 +44,25 @@ def test_version_comparison_and_pypi_update_check(monkeypatch: pytest.MonkeyPatc
     )
     res = updater_mod.check_for_updates("1.0.0")
     assert res.update_available is True and res.latest_version == "2.0.0"
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda _req, timeout=5.0: _FakeUrlResponse(
+            b"x" * (updater_mod.MAX_PYPI_RESPONSE_BYTES + 1)
+        ),
+    )
+    with pytest.raises(RuntimeError, match="maximum allowed size"):
+        updater_mod.check_for_updates("1.0.0")
+
+    for bad_version in (None, 123):
+        monkeypatch.setattr(
+            urllib.request,
+            "urlopen",
+            lambda _req, timeout=5.0, bv=bad_version: _FakeUrlResponse({"info": {"version": bv}}),
+        )
+        with pytest.raises(RuntimeError, match="did not include a package version"):
+            updater_mod.check_for_updates("1.0.0")
 
     def _boom(_req: object, timeout: float = 5.0) -> object:
         raise OSError("network down")
@@ -72,7 +92,7 @@ def test_build_install_command_and_allowlist(monkeypatch: pytest.MonkeyPatch) ->
         updater_mod.build_install_command([])
 
 
-def test_install_packages_returns_restart_required(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_install_packages_outcomes_and_lock_contention(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/local/bin/uv")
     monkeypatch.setattr(
         subprocess,
@@ -85,9 +105,31 @@ def test_install_packages_returns_restart_required(monkeypatch: pytest.MonkeyPat
     assert res.ok is True and res.restart_required is True
     assert "Close and reopen" in res.message
 
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args=["uv"], returncode=2, stdout="", stderr="wheel build failed"
+        ),
+    )
+    failed = updater_mod.install_packages(upgrade=True)
+    assert failed.ok is False and failed.restart_required is False
+    assert "code 2" in failed.message and "wheel build failed" in failed.output
+
+    assert updater_mod._INSTALL_LOCK.acquire(blocking=False)
+    try:
+        with pytest.raises(updater_mod.InstallInProgressError, match="already running"):
+            updater_mod.install_packages(upgrade=True)
+    finally:
+        updater_mod._INSTALL_LOCK.release()
+
 
 def test_settings_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
-    with TestClient(create_app(transcriber_factory=lambda _cfg: object())) as client:  # type: ignore[arg-type,return-value]  # settings routes do not invoke transcriber
+    loopback = TestClient(
+        create_app(transcriber_factory=lambda _cfg: object()),  # type: ignore[arg-type,return-value]  # settings routes do not invoke transcriber
+        client=("127.0.0.1", 50000),
+    )
+    with loopback as client:
         data = client.get("/api/settings")
         assert data.status_code == 200
         body = data.json()
@@ -107,8 +149,26 @@ def test_settings_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
         upd = client.get("/api/settings/check-updates")
         assert upd.status_code == 200 and upd.json()["update_available"] is True
 
+        def _pypi_down(_cur: str) -> updater_mod.UpdateCheckResult:
+            raise RuntimeError("PyPI unreachable")
+
+        monkeypatch.setattr(server_mod, "check_for_updates", _pypi_down)
+        assert client.get("/api/settings/check-updates").status_code == 502
+
         assert client.post("/api/settings/install", json={"extras": ["evil"]}).status_code == 422
         assert client.post("/api/settings/install", json={}).status_code == 400
+
+        def _busy(**_kw: object) -> updater_mod.InstallResult:
+            raise updater_mod.InstallInProgressError("busy")
+
+        monkeypatch.setattr(server_mod, "install_packages", _busy)
+        assert client.post("/api/settings/install", json={"upgrade": True}).status_code == 409
+
+        def _no_uv(**_kw: object) -> updater_mod.InstallResult:
+            raise RuntimeError("uv was not found on PATH.")
+
+        monkeypatch.setattr(server_mod, "install_packages", _no_uv)
+        assert client.post("/api/settings/install", json={"upgrade": True}).status_code == 400
 
         monkeypatch.setattr(
             server_mod,
@@ -123,6 +183,10 @@ def test_settings_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         ok = client.post("/api/settings/install", json={"upgrade": True})
         assert ok.status_code == 200 and ok.json()["restart_required"] is True
+
+    default_testclient = TestClient(create_app(transcriber_factory=lambda _cfg: object()))  # type: ignore[arg-type,return-value]  # settings route rejects before transcriber
+    with default_testclient as client:
+        assert client.post("/api/settings/install", json={"upgrade": True}).status_code == 403
 
     non_loopback = TestClient(
         create_app(transcriber_factory=lambda _cfg: object()),  # type: ignore[arg-type,return-value]  # settings route rejects before transcriber
