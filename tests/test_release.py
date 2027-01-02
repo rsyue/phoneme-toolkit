@@ -11,7 +11,7 @@ from tasks import check_release_readiness  # noqa: E402 -- import scripts/tasks.
 
 def test_repo_passes_release_readiness_check() -> None:
     assert check_release_readiness(ROOT) == []
-    assert check_release_readiness(ROOT, expected_tag="v0.1.1") == []
+    assert check_release_readiness(ROOT, expected_tag="v1.0.0") == []
 
 
 def test_release_check_catches_tag_mismatch_and_relative_images(tmp_path: Path) -> None:

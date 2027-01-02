@@ -2,12 +2,13 @@
 
 All notable changes to `phoneme-toolkit` are documented in this file.
 
-## [Unreleased]
+## [1.0.0] - 2027-01-01
 
 ### Added
 - Inline double-click editing for word and IPA spans with cross-panel red highlights across **Transcript**, **IPA Phonetic**, and **Waveform** (`#79`).
 - HuggingFace-compatible TSV dataset export (`POST /api/export` and **Export TSV** button) with normalized 16 kHz `array` samples and a parallel binary `is_wrong` mask (`#80`).
 - Project logo and favicon assets, raw GitHub README image URLs for PyPI rendering (`#54`), `release-check` task, and automated PyPI OIDC Trusted Publishing workflow (`#81`).
+- Automated GitHub Pages README mirror workflow (`https://rsyue.github.io/phoneme-toolkit/`), inline annotation Quickstart screenshots (`#82`), and **Phoneme Toolkit** web studio heading.
 
 ## [0.1.1] - 2026-12-31
 
