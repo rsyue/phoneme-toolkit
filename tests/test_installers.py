@@ -165,6 +165,11 @@ def test_windows_installer_script_and_launchers() -> None:
         "-NoExit -ExecutionPolicy Bypass -File",
         r"{app}\launch.ps1",
         r"{app}\setup_env.ps1",
+        "[UninstallDelete]",
+        r"{app}\.venv",
+        "CurStepChanged",
+        "mbError",
+        "IsSetupSucceeded",
     ):
         assert token in iss, f"Missing {token!r} in phoneme-toolkit.iss"
 
@@ -206,6 +211,9 @@ def test_build_installers_workflow_security_and_structure() -> None:
     assert jobs["build-macos"]["runs-on"] == "macos-latest"
     assert jobs["build-linux"]["runs-on"] == "ubuntu-latest"
     assert jobs["build-windows"]["runs-on"] == "windows-latest"
+    for step in jobs["build-windows"]["steps"]:
+        if "run" in step:
+            assert step.get("shell") == "powershell"
 
     attach = jobs["attach-release"]
     assert set(attach["needs"]) == {"build-macos", "build-linux", "build-windows"}
@@ -224,3 +232,26 @@ def test_build_installers_workflow_security_and_structure() -> None:
                 assert SHA_PIN_RE.match(uses), f"Unpinned action in {job_name}: {uses}"
                 if uses.startswith("actions/checkout@"):
                     assert step.get("with", {}).get("persist-credentials") is False
+
+
+def test_windows_powershell_scripts_syntax() -> None:
+    pwsh = shutil.which("pwsh")
+    if pwsh is None:
+        pytest.skip("pwsh is not available")
+    for script in (
+        WINDOWS_DIR / "setup_env.ps1",
+        WINDOWS_DIR / "launch.ps1",
+        WINDOWS_DIR / "build_windows_installer.ps1",
+    ):
+        parse_cmd = (
+            "$errs = $null; "
+            f"[void][System.Management.Automation.Language.Parser]::ParseFile('{script}', [ref]$null, [ref]$errs); "
+            "if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.Message }; exit 1 }"
+        )
+        res = subprocess.run(  # noqa: S603 -- fixed repo PowerShell syntax check
+            [pwsh, "-NoProfile", "-Command", parse_cmd],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, f"{script.name}: {res.stderr}"

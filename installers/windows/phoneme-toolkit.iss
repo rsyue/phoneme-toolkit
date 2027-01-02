@@ -35,10 +35,19 @@ Name: "{autodesktop}\Phoneme Toolkit"; Filename: "powershell.exe"; Parameters: "
 Name: "{autoprograms}\Phoneme Toolkit"; Filename: "powershell.exe"; Parameters: "-NoExit -ExecutionPolicy Bypass -File ""{app}\launch.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\favicon.ico"
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup_env.ps1"" -InstallDir ""{app}"""; StatusMsg: "Creating Python environment and installing Phoneme Toolkit..."; Flags: waituntilterminated
-Filename: "powershell.exe"; Parameters: "-NoExit -ExecutionPolicy Bypass -File ""{app}\launch.ps1"""; Description: "Launch Phoneme Toolkit"; Flags: nowait postinstall skipifsilent
+Filename: "powershell.exe"; Parameters: "-NoExit -ExecutionPolicy Bypass -File ""{app}\launch.ps1"""; Description: "Launch Phoneme Toolkit"; Flags: nowait postinstall skipifsilent; Check: IsSetupSucceeded
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\.venv"
 
 [Code]
+var
+  SetupSucceeded: Boolean;
+
+function IsSetupSucceeded(): Boolean;
+begin
+  Result := SetupSucceeded;
+end;
 function FindUvExecutable(): String;
 var
   Candidate: String;
@@ -100,4 +109,33 @@ begin
 
   if FindUvExecutable() = '' then
     Result := 'uv was installed but could not be found on PATH. Restart Windows or add uv to PATH and re-run setup.';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+
+  SetupSucceeded := False;
+  if not Exec(
+    'powershell.exe',
+    ExpandConstant('-NoProfile -ExecutionPolicy Bypass -File "{app}\setup_env.ps1" -InstallDir "{app}"'),
+    '',
+    SW_SHOW,
+    ewWaitUntilTerminated,
+    ResultCode
+  ) or (ResultCode <> 0) then
+  begin
+    MsgBox(
+      'Failed to create the Phoneme Toolkit Python environment (exit code ' + IntToStr(ResultCode) + ').' + #13#10 + #13#10 +
+      'Verify your internet connection and that uv is working, then re-run this installer.',
+      mbError,
+      MB_OK
+    );
+    Exit;
+  end;
+
+  SetupSucceeded := True;
 end;
