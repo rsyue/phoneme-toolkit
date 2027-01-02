@@ -198,3 +198,46 @@ class DatasetExportRequest(_FrozenModel):
     backend: BackendName = BackendName.FASTER_WHISPER
     model_size: WhisperModelSize = WhisperModelSize.BASE
     ipa_mode: IpaMode = IpaMode.G2P
+
+
+class ExtraOption(_FrozenModel):
+    """Metadata and install status for an optional dependency extra."""
+
+    id: Literal["acoustic", "openai-whisper"]
+    label: str
+    description: str
+    download_size: str
+    installed: bool
+
+
+class SettingsResponse(_FrozenModel):
+    """Current app version, detected hardware summary, and optional extras catalog."""
+
+    version: str
+    hardware: HardwareSummary
+    extras: list[ExtraOption]
+
+
+class UpdateCheckResponse(_FrozenModel):
+    """Result of checking PyPI for a newer release of phoneme-toolkit."""
+
+    current_version: str
+    latest_version: str
+    update_available: bool
+    release_url: str
+
+
+class InstallRequest(_FrozenModel):
+    """Request payload for upgrading the package and/or installing optional extras."""
+
+    upgrade: bool = False
+    extras: list[Literal["acoustic", "openai-whisper"]] = Field(default_factory=list, max_length=8)
+
+
+class InstallResponse(_FrozenModel):
+    """Outcome of running `uv pip install` from the Settings menu."""
+
+    ok: bool
+    message: str
+    output: str = ""
+    restart_required: bool = False
