@@ -169,13 +169,13 @@ class Wav2Vec2ModelLoader:
 
     def _forward_logits(
         self, loaded: LoadedWav2Vec2, samples: npt.NDArray[np.float32], sample_rate: int
-    ) -> Any:  # noqa: ANN401 -- optional torch tensor
+    ) -> tuple[Any, LoadedWav2Vec2]:  # noqa: ANN401 -- optional torch tensor
         inputs = loaded.processor(samples, sampling_rate=sample_rate, return_tensors="pt")
         values = inputs.input_values
         if loaded.device != "cpu":
             try:
                 with loaded.torch.no_grad():
-                    return loaded.model(values.to(loaded.device)).logits[0]
+                    return loaded.model(values.to(loaded.device)).logits[0], loaded
             except (RuntimeError, NotImplementedError) as err:
                 logger.warning(
                     "Inference on %s failed for %s (%s); falling back to cpu.",
@@ -184,24 +184,27 @@ class Wav2Vec2ModelLoader:
                     err,
                 )
                 loaded.model.to("cpu")
-                self._loaded = replace(loaded, device="cpu")
+                loaded = replace(loaded, device="cpu")
+                self._loaded = loaded
         with loaded.torch.no_grad():
-            return loaded.model(values).logits[0]
+            return loaded.model(values).logits[0], loaded
 
     def predict_ids(self, samples: npt.NDArray[np.float32], sample_rate: int) -> list[int]:
         """Run greedy argmax CTC decoding on mono `samples` under the inference lock."""
-        loaded = self.load()
+        self.load()
         with self._infer_lock:
-            logits = self._forward_logits(loaded, samples, sample_rate)
-            result: list[int] = loaded.torch.argmax(logits, dim=-1).cpu().tolist()
+            loaded = self._loaded if self._loaded is not None else self.load()
+            logits, active = self._forward_logits(loaded, samples, sample_rate)
+            result: list[int] = active.torch.argmax(logits, dim=-1).cpu().tolist()
             return result
 
     def predict_log_probs(
         self, samples: npt.NDArray[np.float32], sample_rate: int
     ) -> tuple[npt.NDArray[np.float64], LoadedWav2Vec2]:
         """Compute frame-level log-softmax emissions under the inference lock."""
-        loaded = self.load()
+        self.load()
         with self._infer_lock:
-            logits = self._forward_logits(loaded, samples, sample_rate)
-            log_probs = loaded.torch.log_softmax(logits, dim=-1).cpu().numpy()
-        return np.asarray(log_probs, dtype=np.float64), loaded
+            loaded = self._loaded if self._loaded is not None else self.load()
+            logits, active = self._forward_logits(loaded, samples, sample_rate)
+            log_probs = active.torch.log_softmax(logits, dim=-1).cpu().numpy()
+        return np.asarray(log_probs, dtype=np.float64), active

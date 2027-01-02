@@ -213,7 +213,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not acoustic_ipa.is_acoustic_available():
         print(f"Error: {acoustic_ipa.ACOUSTIC_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
-    print(get_hardware_info().startup_message, file=sys.stderr)
+    if args.device == "auto":
+        print(get_hardware_info().startup_message, file=sys.stderr)
     normalized_lang = (args.language or "").strip() or None
     config = TranscriptionConfig(
         model_size=args.model,
