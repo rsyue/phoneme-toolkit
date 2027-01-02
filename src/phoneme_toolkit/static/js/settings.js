@@ -13,6 +13,7 @@ function renderExtrasList(container, extras) {
     checkbox.value = extra.id;
     checkbox.checked = Boolean(extra.installed);
     checkbox.disabled = Boolean(extra.installed);
+    checkbox.dataset.installed = String(Boolean(extra.installed));
     checkbox.dataset.extraId = extra.id;
 
     const textWrap = document.createElement("span");
@@ -47,10 +48,16 @@ export function initSettingsDialog({ onStatus }) {
 
   if (!openBtn || !dialog) return;
 
+  let isBusy = false;
+
   function setBusy(busy) {
+    isBusy = busy;
     checkBtn.disabled = busy;
     installUpdateBtn.disabled = busy;
     installExtrasBtn.disabled = busy;
+    for (const cb of extrasListEl.querySelectorAll("input[type='checkbox']")) {
+      cb.disabled = busy ? true : cb.dataset.installed === "true";
+    }
   }
 
   function selectedExtras() {
@@ -84,10 +91,11 @@ export function initSettingsDialog({ onStatus }) {
       installStatusEl.textContent = res.message;
       installStatusEl.classList.toggle("error", !res.ok);
       if (res.ok) {
-        installUpdateBtn.hidden = true;
+        if (upgrade) installUpdateBtn.hidden = true;
         onStatus?.(res.message, false);
         await refreshSettings();
         installStatusEl.textContent = res.message;
+        installStatusEl.classList.remove("error");
       }
     } catch (err) {
       installStatusEl.textContent = `Install failed: ${err.message}`;
@@ -98,10 +106,12 @@ export function initSettingsDialog({ onStatus }) {
   }
 
   openBtn.addEventListener("click", async () => {
-    installUpdateBtn.hidden = true;
-    updateStatusEl.textContent = "";
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
+    if (isBusy) return;
+    installUpdateBtn.hidden = true;
+    updateStatusEl.textContent = "";
+    updateStatusEl.classList.remove("error");
     await refreshSettings();
   });
 
@@ -113,6 +123,7 @@ export function initSettingsDialog({ onStatus }) {
   checkBtn.addEventListener("click", async () => {
     setBusy(true);
     updateStatusEl.textContent = "Checking PyPI for updates...";
+    updateStatusEl.classList.remove("error");
     installUpdateBtn.hidden = true;
     try {
       const res = await checkForUpdates();
@@ -125,6 +136,7 @@ export function initSettingsDialog({ onStatus }) {
       }
     } catch (err) {
       updateStatusEl.textContent = err.message;
+      updateStatusEl.classList.add("error");
     } finally {
       setBusy(false);
     }
@@ -136,8 +148,8 @@ export function initSettingsDialog({ onStatus }) {
     if (!extras.length) {
       installStatusEl.textContent = "Select at least one uninstalled extra first.";
       installStatusEl.classList.remove("error");
-      return;
+      return undefined;
     }
-    runInstall({ upgrade: false, extras });
+    return runInstall({ upgrade: false, extras });
   });
 }
