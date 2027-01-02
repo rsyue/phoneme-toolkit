@@ -53,4 +53,7 @@ def test_build_page_renders_real_readme_without_relative_repo_links() -> None:
     assert "\x00" not in page
     assert "![License:" not in page
     assert '<ol start="2">' in page and '<ol start="3">' in page
+    assert '<ol start="4">' in page and '<ol start="5">' in page
+    assert "quickstart-annotate-editing.png" in page
+    assert "quickstart-annotate-edited.png" in page
     assert '<h2 id="quickstart">Quickstart</h2>' in page

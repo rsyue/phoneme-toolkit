@@ -52,6 +52,14 @@ This starts a local web server at `http://127.0.0.1:8000` and opens your browser
 
    <p><img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/quickstart-ipa-acoustic.png" alt="IPA Phonetic header dropdown switched to Acoustic Phones showing phoneme-level spans" width="640" /></p>
 
+4. **Edit a word or phoneme span inline.** Double-click any span in **Transcript** or **IPA Phonetic** to open a highlighted text box directly over the timeline (`Enter` or blur saves, `Escape` cancels).
+
+   <p><img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/quickstart-annotate-editing.png" alt="Word span opened in an inline text input with its text highlighted for editing" width="640" /></p>
+
+5. **Review cross-panel highlights and export a TSV dataset.** Changing a span turns it—and every corresponding overlapping span across **Transcript**, **IPA Phonetic**, and **Waveform**—red; restore the original text or click **Reset Edits** to clear. Click **Export TSV** (optionally with **Modified only**) to download the HuggingFace-compatible `.tsv` dataset with sample-level `is_wrong` error masks.
+
+   <p><img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/quickstart-annotate-edited.png" alt="Committed edit highlighted red across Waveform, Transcript, and IPA Phonetic with edit count and Export TSV controls" width="640" /></p>
+
 ### Timeline & panels
 
 - **Zoom & pan:** use **+** / **−** / **Fit** in the toolbar or `Ctrl`/`Cmd` + mouse wheel to zoom toward the cursor down to millisecond resolution; pan with the bottom scrollbar or `Shift` + wheel.

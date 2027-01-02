@@ -70,7 +70,7 @@ def _make_wav_bytes() -> bytes:
 
 def test_index_and_models_endpoints() -> None:
     with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as client:
-        assert "phoneme-toolkit" in client.get("/").text
+        assert "Phoneme Toolkit" in client.get("/").text
         res = client.get("/api/models")
         assert res.status_code == 200
         body = res.json()

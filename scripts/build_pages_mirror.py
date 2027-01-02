@@ -211,7 +211,7 @@ def markdown_to_html(markdown: str, *, repo_base: str = REPO_BLOB_BASE) -> str:
 def build_page(
     readme_text: str,
     *,
-    title: str = "phoneme-toolkit",
+    title: str = "Phoneme Toolkit",
     description: str = "Local Whisper speech-to-text studio with millisecond timeline and IPA alignment.",
     canonical_url: str = PAGES_URL,
     repo_base: str = REPO_BLOB_BASE,
