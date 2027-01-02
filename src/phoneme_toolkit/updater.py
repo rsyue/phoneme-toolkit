@@ -24,6 +24,7 @@ PACKAGE_NAME = "phoneme-toolkit"
 PYPI_JSON_URL = "https://pypi.org/pypi/phoneme-toolkit/json"
 PYPI_PROJECT_URL = "https://pypi.org/project/phoneme-toolkit/"
 MAX_PYPI_RESPONSE_BYTES = 1024 * 1024
+MAX_VERSION_LENGTH = 64
 _RELEASE_VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+)*)")
 _INSTALL_LOCK = threading.Lock()
 ExtraId = Literal["acoustic", "openai-whisper"]
@@ -115,18 +116,22 @@ def check_for_updates(current_version: str, *, timeout_s: float = 5.0) -> Update
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310 -- fixed PyPI HTTPS endpoint
             raw_bytes = resp.read(MAX_PYPI_RESPONSE_BYTES + 1)
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as err:
-        raise RuntimeError(f"Could not check PyPI for updates: {err}") from err
+        logger.warning("Failed to fetch PyPI update metadata: %r", err)
+        raise RuntimeError("Could not check PyPI for updates.") from err
     if len(raw_bytes) > MAX_PYPI_RESPONSE_BYTES:
         raise RuntimeError("PyPI response exceeded maximum allowed size.")
     try:
         payload = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as err:
-        raise RuntimeError(f"Could not check PyPI for updates: {err}") from err
+    except (UnicodeDecodeError, ValueError, RecursionError) as err:
+        logger.warning("Failed to parse PyPI update metadata: %r", err)
+        raise RuntimeError("PyPI returned an invalid update payload.") from err
     info = payload.get("info") if isinstance(payload, dict) else None
     raw_version = info.get("version") if isinstance(info, dict) else None
     latest = raw_version.strip() if isinstance(raw_version, str) else ""
     if not latest:
         raise RuntimeError("PyPI response did not include a package version.")
+    if len(latest) > MAX_VERSION_LENGTH:
+        raise RuntimeError("PyPI returned an invalid package version.")
     return UpdateCheckResult(
         current_version=current_version,
         latest_version=latest,
@@ -187,7 +192,8 @@ def install_packages(
             timeout=timeout_s,
         )
     except (OSError, subprocess.TimeoutExpired) as err:
-        raise RuntimeError(f"Package installation failed: {err}") from err
+        logger.warning("Package installation command failed: %r", err)
+        raise RuntimeError("Package installation failed.") from err
     finally:
         _INSTALL_LOCK.release()
     combined = "\n".join(part for part in (proc.stdout.strip(), proc.stderr.strip()) if part)

@@ -55,7 +55,7 @@ def test_version_comparison_and_pypi_update_check(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(RuntimeError, match="maximum allowed size"):
         updater_mod.check_for_updates("1.0.0")
 
-    for bad_version in (None, 123):
+    for bad_version in (None, 123, "   "):
         monkeypatch.setattr(
             urllib.request,
             "urlopen",
@@ -64,12 +64,30 @@ def test_version_comparison_and_pypi_update_check(monkeypatch: pytest.MonkeyPatc
         with pytest.raises(RuntimeError, match="did not include a package version"):
             updater_mod.check_for_updates("1.0.0")
 
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda _req, timeout=5.0: _FakeUrlResponse({"info": {"version": "1" * 65}}),
+    )
+    with pytest.raises(RuntimeError, match="invalid package version"):
+        updater_mod.check_for_updates("1.0.0")
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda _req, timeout=5.0: _FakeUrlResponse(b"\xff\xfe"),
+    )
+    with pytest.raises(RuntimeError, match="invalid update payload") as utf8_err:
+        updater_mod.check_for_updates("1.0.0")
+    assert "utf-8" not in str(utf8_err.value).lower()
+
     def _boom(_req: object, timeout: float = 5.0) -> object:
-        raise OSError("network down")
+        raise OSError("secret internal proxy 10.0.0.1")
 
     monkeypatch.setattr(urllib.request, "urlopen", _boom)
-    with pytest.raises(RuntimeError, match="Could not check PyPI"):
+    with pytest.raises(RuntimeError, match=r"^Could not check PyPI for updates\.$") as net_err:
         updater_mod.check_for_updates("1.0.0")
+    assert "10.0.0.1" not in str(net_err.value)
 
 
 def test_build_install_command_and_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,6 +140,14 @@ def test_install_packages_outcomes_and_lock_contention(monkeypatch: pytest.Monke
             updater_mod.install_packages(upgrade=True)
     finally:
         updater_mod._INSTALL_LOCK.release()
+
+    def _timeout(*_a: object, **_kw: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=["/Users/secret/bin/uv"], timeout=1)
+
+    monkeypatch.setattr(subprocess, "run", _timeout)
+    with pytest.raises(RuntimeError, match=r"^Package installation failed\.$") as timeout_err:
+        updater_mod.install_packages(upgrade=True)
+    assert "/Users/secret" not in str(timeout_err.value)
 
 
 def test_settings_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -183,6 +209,24 @@ def test_settings_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         ok = client.post("/api/settings/install", json={"upgrade": True})
         assert ok.status_code == 200 and ok.json()["restart_required"] is True
+
+    ipv6_loopback = TestClient(
+        create_app(transcriber_factory=lambda _cfg: object()),  # type: ignore[arg-type,return-value]  # settings route returns mock install result
+        client=("::1", 50000),
+    )
+    with ipv6_loopback as client:
+        monkeypatch.setattr(
+            server_mod,
+            "install_packages",
+            lambda **_kw: updater_mod.InstallResult(
+                ok=True,
+                command=("uv",),
+                message="Close and reopen.",
+                output="done",
+                restart_required=True,
+            ),
+        )
+        assert client.post("/api/settings/install", json={"upgrade": True}).status_code == 200
 
     default_testclient = TestClient(create_app(transcriber_factory=lambda _cfg: object()))  # type: ignore[arg-type,return-value]  # settings route rejects before transcriber
     with default_testclient as client:

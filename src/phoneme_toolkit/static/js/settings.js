@@ -48,7 +48,10 @@ export function initSettingsDialog({ onStatus }) {
 
   if (!openBtn || !dialog) return;
 
+  let isBusy = false;
+
   function setBusy(busy) {
+    isBusy = busy;
     checkBtn.disabled = busy;
     installUpdateBtn.disabled = busy;
     installExtrasBtn.disabled = busy;
@@ -88,7 +91,7 @@ export function initSettingsDialog({ onStatus }) {
       installStatusEl.textContent = res.message;
       installStatusEl.classList.toggle("error", !res.ok);
       if (res.ok) {
-        installUpdateBtn.hidden = true;
+        if (upgrade) installUpdateBtn.hidden = true;
         onStatus?.(res.message, false);
         await refreshSettings();
         installStatusEl.textContent = res.message;
@@ -103,11 +106,12 @@ export function initSettingsDialog({ onStatus }) {
   }
 
   openBtn.addEventListener("click", async () => {
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    if (isBusy) return;
     installUpdateBtn.hidden = true;
     updateStatusEl.textContent = "";
     updateStatusEl.classList.remove("error");
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.setAttribute("open", "");
     await refreshSettings();
   });
 
@@ -130,7 +134,6 @@ export function initSettingsDialog({ onStatus }) {
       } else {
         updateStatusEl.textContent = `You are up to date (v${res.current_version}).`;
       }
-      updateStatusEl.classList.remove("error");
     } catch (err) {
       updateStatusEl.textContent = err.message;
       updateStatusEl.classList.add("error");
@@ -145,8 +148,8 @@ export function initSettingsDialog({ onStatus }) {
     if (!extras.length) {
       installStatusEl.textContent = "Select at least one uninstalled extra first.";
       installStatusEl.classList.remove("error");
-      return;
+      return undefined;
     }
-    runInstall({ upgrade: false, extras });
+    return runInstall({ upgrade: false, extras });
   });
 }
