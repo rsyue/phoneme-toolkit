@@ -155,3 +155,33 @@ class TranscribeResponse(_FrozenModel):
     filename: str
     transcript: TranscriptResult
     waveform: WaveformData
+
+
+class ErrorSpan(_TimeSpanModel):
+    """Edited word or phoneme time span used to mark sample-level errors."""
+
+    source: Literal["word", "ipa"] = "word"
+    original: str = ""
+    edited: str = ""
+
+
+class ExportSegment(_TimeSpanModel):
+    """Segment row metadata sent by the studio when exporting a TSV dataset."""
+
+    original_text: str
+    transcription: str
+    original_ipa: str = ""
+    ipa: str = ""
+
+
+class DatasetExportRequest(_FrozenModel):
+    """Request payload for exporting an annotated session as a TSV dataset."""
+
+    session_id: str
+    segments: list[ExportSegment] = Field(min_length=1, max_length=20_000)
+    error_spans: list[ErrorSpan] = Field(default_factory=list, max_length=20_000)
+    modified_only: bool = False
+    language: str = "unknown"
+    backend: BackendName = BackendName.FASTER_WHISPER
+    model_size: WhisperModelSize = WhisperModelSize.BASE
+    ipa_mode: IpaMode = IpaMode.G2P

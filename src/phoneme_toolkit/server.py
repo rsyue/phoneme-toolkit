@@ -30,6 +30,7 @@ from phoneme_toolkit.backends import (
     create_transcriber,
     is_backend_available,
 )
+from phoneme_toolkit.export import build_tsv_dataset
 from phoneme_toolkit.forced_align import (
     FORCED_ALIGN_INSTALL_HINT,
     ForcedAlignUnavailableError,
@@ -41,6 +42,7 @@ from phoneme_toolkit.range_response import serve_audio
 from phoneme_toolkit.schemas import (
     AlignmentMode,
     BackendName,
+    DatasetExportRequest,
     IpaMode,
     IpaRequest,
     IpaResponse,
@@ -62,6 +64,7 @@ from phoneme_toolkit.sessions import (
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_MAX_IPA_BYTES = 2 * 1024 * 1024
+DEFAULT_MAX_EXPORT_BYTES = 4 * 1024 * 1024
 DEFAULT_MAX_CACHED_MODELS = 2
 DEFAULT_MAX_CONCURRENT_JOBS = 2
 DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "[::1]", "testserver")
@@ -136,11 +139,19 @@ def _exceeds_content_length(scope: Scope, limit: int) -> bool:
 class _SecurityAndLimitsMiddleware:
     """Pure-ASGI middleware enforcing security headers, same-origin POSTs, and body caps."""
 
-    def __init__(self, app: ASGIApp, *, max_upload_bytes: int, max_ipa_bytes: int) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        max_upload_bytes: int,
+        max_ipa_bytes: int,
+        max_export_bytes: int,
+    ) -> None:
         self._app = app
         self._body_limits: dict[str, int] = {
             "/api/transcribe": max_upload_bytes + _MULTIPART_OVERHEAD_BYTES,
             "/api/ipa": max_ipa_bytes,
+            "/api/export": max_export_bytes,
         }
 
     async def _run_bounded(
@@ -307,6 +318,32 @@ async def _execute_upload(
         job_semaphore.release()
 
 
+def _resolve_export(
+    payload: DatasetExportRequest,
+    store: AudioSessionStore,
+    job_semaphore: threading.Semaphore,
+) -> Response:
+    session = store.get(payload.session_id)
+    if session is None or not session.path.is_file():
+        raise HTTPException(status_code=404, detail="Audio session not found.")
+    if not job_semaphore.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="Server is busy processing another request.")
+    try:
+        tsv = build_tsv_dataset(session.path, session.filename, payload)
+    except FileNotFoundError as err:
+        raise HTTPException(status_code=404, detail="Audio session not found.") from err
+    except ValueError as err:
+        logger.warning("Export failed for session %s: %s", session.session_id, err)
+        raise HTTPException(status_code=400, detail="Could not decode audio file.") from err
+    finally:
+        job_semaphore.release()
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(session.filename).stem).strip("._") or "session"
+    headers = {"Content-Disposition": f'attachment; filename="{stem}_dataset.tsv"'}
+    return Response(
+        content=tsv, media_type="text/tab-separated-values; charset=utf-8", headers=headers
+    )
+
+
 def _register_routes(
     app: FastAPI,
     store: AudioSessionStore,
@@ -374,6 +411,10 @@ def _register_routes(
             _resolve_ipa, payload, store, acoustic_recognizer, job_semaphore
         )
 
+    @app.post("/api/export")
+    async def export_dataset(payload: DatasetExportRequest) -> Response:
+        return await run_in_threadpool(_resolve_export, payload, store, job_semaphore)
+
 
 def create_app(
     transcriber_factory: TranscriberFactory | None = None,
@@ -429,6 +470,7 @@ def create_app(
         _SecurityAndLimitsMiddleware,
         max_upload_bytes=max_upload_bytes,
         max_ipa_bytes=DEFAULT_MAX_IPA_BYTES,
+        max_export_bytes=DEFAULT_MAX_EXPORT_BYTES,
     )
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     resolved_aligner = (
