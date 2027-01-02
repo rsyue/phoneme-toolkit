@@ -230,3 +230,53 @@ export class AnnotationStore {
     return spans;
   }
 }
+
+/**
+ * Build export segment rows from annotated words and IPA tokens.
+ * Preserves intentionally cleared word text (`""`) when a segment has words, and
+ * assigns each IPA token to at most one segment by largest overlap (tie-broken by midpoint).
+ */
+export function buildExportSegments(segments, annotatedWords, annotatedIpa) {
+  const segList = Array.isArray(segments) ? segments : [];
+  const wordsList = Array.isArray(annotatedWords) ? annotatedWords : [];
+  const ipaList = Array.isArray(annotatedIpa) ? annotatedIpa : [];
+  const ipaBuckets = segList.map(() => []);
+
+  for (const tok of ipaList) {
+    if (!tok || !Number.isFinite(tok.start) || !Number.isFinite(tok.end)) continue;
+    const mid = (tok.start + tok.end) / 2;
+    let bestIdx = -1;
+    let bestOverlap = 0;
+    let bestMidMatch = false;
+    for (let i = 0; i < segList.length; i++) {
+      const seg = segList[i];
+      if (!spansOverlap(seg.start, seg.end, tok.start, tok.end)) continue;
+      const overlap = Math.min(seg.end, tok.end) - Math.max(seg.start, tok.start);
+      const midMatch = mid >= seg.start && mid < seg.end;
+      if (
+        bestIdx === -1 ||
+        overlap > bestOverlap + EPS ||
+        (Math.abs(overlap - bestOverlap) <= EPS && midMatch && !bestMidMatch)
+      ) {
+        bestIdx = i;
+        bestOverlap = overlap;
+        bestMidMatch = midMatch;
+      }
+    }
+    if (bestIdx >= 0) ipaBuckets[bestIdx].push(tok);
+  }
+
+  return segList.map((seg, i) => {
+    const words = wordsList.filter((w) => w.segmentId === seg.id);
+    const ipaTokens = ipaBuckets[i];
+    const hasWords = words.length > 0;
+    return {
+      start: seg.start,
+      end: seg.end,
+      original_text: hasWords ? words.map((w) => w.original.trim()).filter(Boolean).join(" ") : seg.text,
+      transcription: hasWords ? words.map((w) => w.label.trim()).filter(Boolean).join(" ") : seg.text,
+      original_ipa: ipaTokens.map((t) => t.original.trim()).filter(Boolean).join(" "),
+      ipa: ipaTokens.map((t) => t.ipa.trim()).filter(Boolean).join(" "),
+    };
+  });
+}

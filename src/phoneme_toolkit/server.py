@@ -12,15 +12,19 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
+import numpy as np
+import numpy.typing as npt
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from phoneme_toolkit import acoustic_ipa
+from phoneme_toolkit._wav2vec2 import WAV2VEC2_SR
 from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, AcousticUnavailableError
+from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.backends import (
     BackendUnavailableError,
     ForcedAlignerLike,
@@ -30,7 +34,7 @@ from phoneme_toolkit.backends import (
     create_transcriber,
     is_backend_available,
 )
-from phoneme_toolkit.export import build_tsv_dataset
+from phoneme_toolkit.export import ExportLimitError, iter_tsv_rows, validate_export_sample_budget
 from phoneme_toolkit.forced_align import (
     FORCED_ALIGN_INSTALL_HINT,
     ForcedAlignUnavailableError,
@@ -212,6 +216,36 @@ class _SecurityAndLimitsMiddleware:
         await self._run_bounded(scope, receive, send_with_headers, limit)
 
 
+def _run_session_job[T](
+    session_id: str,
+    store: AudioSessionStore,
+    job_semaphore: threading.Semaphore,
+    work: Callable[[AudioSession], T],
+    *,
+    label: str,
+    unavailable_errors: tuple[type[Exception], ...] = (),
+) -> tuple[AudioSession, T]:
+    session = store.get(session_id)
+    if session is None or not session.path.is_file():
+        raise HTTPException(status_code=404, detail="Audio session not found.")
+    if not job_semaphore.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="Server is busy processing another request.")
+    try:
+        return session, work(session)
+    except unavailable_errors as err:
+        raise HTTPException(status_code=501, detail=str(err)) from err
+    except ExportLimitError as err:
+        raise HTTPException(status_code=413, detail=str(err)) from err
+    except FileNotFoundError as err:
+        logger.warning("%s file missing for session %s: %s", label, session.session_id, err)
+        raise HTTPException(status_code=404, detail="Audio session not found.") from err
+    except ValueError as err:
+        logger.warning("%s failed for session %s: %s", label, session.session_id, err)
+        raise HTTPException(status_code=400, detail="Could not decode audio file.") from err
+    finally:
+        job_semaphore.release()
+
+
 def _resolve_ipa(
     payload: IpaRequest,
     store: AudioSessionStore,
@@ -222,23 +256,14 @@ def _resolve_ipa(
         return IpaResponse(tokens=words_to_ipa(payload.words), mode=IpaMode.G2P)
     if not payload.session_id:
         raise HTTPException(status_code=400, detail="session_id is required for acoustic mode.")
-    session = store.get(payload.session_id)
-    if session is None or not session.path.is_file():
-        raise HTTPException(status_code=404, detail="Audio session not found.")
-    if not job_semaphore.acquire(blocking=False):
-        raise HTTPException(status_code=503, detail="Server is busy processing another request.")
-    try:
-        tokens = recognizer.recognize(session.path)
-    except AcousticUnavailableError as err:
-        raise HTTPException(status_code=501, detail=str(err)) from err
-    except FileNotFoundError as err:
-        logger.warning("Acoustic IPA file missing for session %s: %s", session.session_id, err)
-        raise HTTPException(status_code=404, detail="Audio session not found.") from err
-    except ValueError as err:
-        logger.warning("Acoustic IPA failed for session %s: %s", session.session_id, err)
-        raise HTTPException(status_code=400, detail="Could not decode audio file.") from err
-    finally:
-        job_semaphore.release()
+    _, tokens = _run_session_job(
+        payload.session_id,
+        store,
+        job_semaphore,
+        lambda session: recognizer.recognize(session.path),
+        label="Acoustic IPA",
+        unavailable_errors=(AcousticUnavailableError,),
+    )
     return IpaResponse(tokens=tokens, mode=IpaMode.ACOUSTIC)
 
 
@@ -322,25 +347,25 @@ def _resolve_export(
     payload: DatasetExportRequest,
     store: AudioSessionStore,
     job_semaphore: threading.Semaphore,
-) -> Response:
-    session = store.get(payload.session_id)
-    if session is None or not session.path.is_file():
-        raise HTTPException(status_code=404, detail="Audio session not found.")
-    if not job_semaphore.acquire(blocking=False):
-        raise HTTPException(status_code=503, detail="Server is busy processing another request.")
-    try:
-        tsv = build_tsv_dataset(session.path, session.filename, payload)
-    except FileNotFoundError as err:
-        raise HTTPException(status_code=404, detail="Audio session not found.") from err
-    except ValueError as err:
-        logger.warning("Export failed for session %s: %s", session.session_id, err)
-        raise HTTPException(status_code=400, detail="Could not decode audio file.") from err
-    finally:
-        job_semaphore.release()
+) -> StreamingResponse:
+    def _prepare(session: AudioSession) -> tuple[npt.NDArray[np.float32], int]:
+        samples, sample_rate = decode_mono_audio(session.path, target_sample_rate=WAV2VEC2_SR)
+        validate_export_sample_budget(int(samples.size), sample_rate, payload.segments)
+        return samples, sample_rate
+
+    session, (samples, sample_rate) = _run_session_job(
+        payload.session_id,
+        store,
+        job_semaphore,
+        _prepare,
+        label="Export",
+    )
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(session.filename).stem).strip("._") or "session"
     headers = {"Content-Disposition": f'attachment; filename="{stem}_dataset.tsv"'}
-    return Response(
-        content=tsv, media_type="text/tab-separated-values; charset=utf-8", headers=headers
+    return StreamingResponse(
+        iter_tsv_rows(samples, sample_rate, session.filename, payload),
+        media_type="text/tab-separated-values; charset=utf-8",
+        headers=headers,
     )
 
 

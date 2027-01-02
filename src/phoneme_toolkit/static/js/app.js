@@ -1,4 +1,4 @@
-import { AnnotationStore, spansOverlap } from "./annotations.js";
+import { AnnotationStore, buildExportSegments } from "./annotations.js";
 import { exportDataset, fetchIpa, fetchModels, transcribeAudio } from "./api.js";
 import { InlineSpanEditor } from "./editor.js";
 import { IpaRequestGuard, renderIpaPanel } from "./ipa_panel.js";
@@ -49,6 +49,7 @@ let currentSessionId = null;
 let currentLanguage = "unknown";
 let currentBackend = "faster-whisper";
 let currentModelSize = "base";
+let loadedIpaMode = null;
 let currentTranscriptText = "";
 const SCROLL_SYNC_EPSILON_PX = 1;
 let syncingScroll = false;
@@ -87,6 +88,10 @@ function syncUploadControls() {
 function setBusy(busy) {
   isBusy = busy;
   syncUploadControls();
+}
+
+function syncExportControl() {
+  exportTsvBtn.disabled = !currentSessionId || !currentSegments.length;
 }
 
 function syncSelectionInputs() {
@@ -203,6 +208,7 @@ async function ensureIpaLoaded({ drawFallback = true } = {}) {
     }
     if (!ipaGuard.markLoaded(req.id, key)) return false;
     closeEditors();
+    loadedIpaMode = payload.mode || mode;
     $("ipa-status").textContent = "";
     annotations.setIpa(payload.tokens || []);
     return true;
@@ -210,6 +216,7 @@ async function ensureIpaLoaded({ drawFallback = true } = {}) {
     if (!ipaGuard.isCurrent(req.id)) return false;
     ipaGuard.clearInFlight(req.id);
     if (err?.name === "AbortError" || $("ipa-panel").classList.contains("is-hidden")) return false;
+    loadedIpaMode = null;
     $("ipa-status").textContent = err.message;
     if (!annotations.clearIpa()) drawTimeline();
     return true;
@@ -219,6 +226,7 @@ async function ensureIpaLoaded({ drawFallback = true } = {}) {
 $("ipa-mode-select").addEventListener("change", () => {
   closeEditors();
   ipaGuard.reset();
+  loadedIpaMode = null;
   $("ipa-status").textContent = "";
   const cleared = annotations.clearIpa();
   if (!$("ipa-panel").classList.contains("is-hidden")) {
@@ -237,6 +245,7 @@ $("toggle-ipa-btn").addEventListener("click", async () => {
   let emitted = false;
   if (hidden) {
     ipaGuard.reset();
+    loadedIpaMode = null;
     $("ipa-status").textContent = "";
     emitted = annotations.clearIpa();
   } else {
@@ -279,20 +288,11 @@ resetEditsBtn.addEventListener("click", () => {
 async function handleExportTsv() {
   if (!currentSessionId || !currentSegments.length) return;
   closeEditors();
-  const annotatedWords = annotations.getAnnotatedWords();
-  const annotatedIpa = annotations.getAnnotatedIpa();
-  const segments = currentSegments.map((seg) => {
-    const words = annotatedWords.filter((w) => w.segmentId === seg.id);
-    const ipaTokens = annotatedIpa.filter((t) => spansOverlap(seg.start, seg.end, t.start, t.end));
-    return {
-      start: seg.start,
-      end: seg.end,
-      original_text: words.map((w) => w.original.trim()).filter(Boolean).join(" ") || seg.text,
-      transcription: words.map((w) => w.label.trim()).filter(Boolean).join(" ") || seg.text,
-      original_ipa: ipaTokens.map((t) => t.original.trim()).filter(Boolean).join(" "),
-      ipa: ipaTokens.map((t) => t.ipa.trim()).filter(Boolean).join(" "),
-    };
-  });
+  const segments = buildExportSegments(
+    currentSegments,
+    annotations.getAnnotatedWords(),
+    annotations.getAnnotatedIpa(),
+  );
   const payload = {
     session_id: currentSessionId,
     segments,
@@ -301,7 +301,7 @@ async function handleExportTsv() {
     language: currentLanguage,
     backend: currentBackend,
     model_size: currentModelSize,
-    ipa_mode: $("ipa-mode-select").value || "g2p",
+    ipa_mode: loadedIpaMode ?? ($("ipa-mode-select").value || "g2p"),
   };
   exportTsvBtn.disabled = true;
   try {
@@ -313,12 +313,12 @@ async function handleExportTsv() {
     document.body.append(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatus(`Exported ${filename}.`);
   } catch (err) {
     setStatus(`Export failed: ${err.message}`, true);
   } finally {
-    exportTsvBtn.disabled = false;
+    syncExportControl();
   }
 }
 
@@ -393,7 +393,7 @@ async function loadModels() {
   }
 }
 
-function renderResult(data) {
+function renderResult(data, requestedBackend = backendSelect.value || "faster-whisper") {
   const { transcript, waveform } = data;
   $("result-section").hidden = false;
   $("result-filename").textContent = data.filename;
@@ -408,9 +408,11 @@ function renderResult(data) {
   currentSegments = transcript.segments || [];
   currentRawWords = currentSegments.flatMap((seg) => seg.words);
   currentLanguage = transcript.language || "unknown";
-  currentBackend = backendSelect.value || "faster-whisper";
+  currentBackend = requestedBackend;
   currentModelSize = transcript.model_size || "base";
+  loadedIpaMode = null;
   currentSessionId = data.session_id;
+  syncExportControl();
   ipaGuard.reset();
   $("ipa-status").textContent = "";
   timeline.setDuration(waveform.duration, Math.max(1, workspace.clientWidth), false);
@@ -419,10 +421,11 @@ function renderResult(data) {
 }
 
 async function submitAudio(blob, filename) {
+  const requestedBackend = backendSelect.value || "faster-whisper";
   const form = new FormData();
   form.append("audio", blob, filename);
   form.append("model_size", modelSelect.value || "base");
-  form.append("backend", backendSelect.value || "faster-whisper");
+  form.append("backend", requestedBackend);
   form.append("alignment", alignSelect.value || "energy");
   const lang = $("language-input").value.trim();
   if (lang) form.append("language", lang);
@@ -430,7 +433,7 @@ async function submitAudio(blob, filename) {
   setStatus(`Transcribing ${filename} with ${modelSelect.value || "base"}...`);
   try {
     const payload = await transcribeAudio(form);
-    renderResult(payload);
+    renderResult(payload, requestedBackend);
     setStatus(`Done — ${payload.waveform.duration.toFixed(2)}s transcribed.`);
   } catch (err) {
     setStatus(`Transcription failed: ${err.message}`, true);

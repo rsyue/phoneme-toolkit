@@ -11,7 +11,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from phoneme_toolkit.export import EXPORT_COLUMNS, build_error_mask, build_tsv_dataset
+from phoneme_toolkit.export import (
+    EXPORT_COLUMNS,
+    ExportLimitError,
+    build_error_mask,
+    build_tsv_dataset,
+    iter_tsv_dataset,
+)
 from phoneme_toolkit.schemas import (
     DatasetExportRequest,
     ErrorSpan,
@@ -244,7 +250,7 @@ def test_export_returns_400_on_corrupt_audio_and_503_when_busy(
         def _raise_decode_err(*_args: object, **_kwargs: object) -> object:
             raise ValueError("undecodable audio")
 
-        monkeypatch.setattr("phoneme_toolkit.export.decode_mono_audio", _raise_decode_err)
+        monkeypatch.setattr("phoneme_toolkit.server.decode_mono_audio", _raise_decode_err)
         bad = client.post("/api/export", json=payload)
         assert bad.status_code == 400
 
@@ -285,3 +291,35 @@ def test_export_returns_400_on_corrupt_audio_and_503_when_busy(
             release.set()
             worker.join(timeout=5)
         assert result_box == [200]
+
+
+def test_modified_only_text_diff_streaming_and_sample_budget(tmp_path: Path) -> None:
+    wav_path = tmp_path / "clip.wav"
+    _write_wav(wav_path, sample_rate=16000, n_frames=16000)
+    req = DatasetExportRequest(
+        session_id="s1",
+        segments=[
+            ExportSegment(start=0.0, end=0.4, original_text="same", transcription="same"),
+            ExportSegment(start=0.4, end=0.8, original_text="old", transcription="new"),
+            ExportSegment(
+                start=0.8,
+                end=1.0,
+                original_text="ok",
+                transcription="ok",
+                original_ipa="oʊ",
+                ipa="ɔː",
+            ),
+        ],
+        error_spans=[],
+        modified_only=True,
+    )
+    streamed = "".join(iter_tsv_dataset(wav_path, "clip.wav", req))
+    built = build_tsv_dataset(wav_path, "clip.wav", req)
+    assert streamed == built
+    rows = list(csv.reader(io.StringIO(streamed), delimiter="\t"))
+    assert len(rows) == 3
+    assert dict(zip(rows[0], rows[1], strict=True))["transcription"] == "new"
+    assert dict(zip(rows[0], rows[2], strict=True))["ipa"] == "ɔː"
+
+    with pytest.raises(ExportLimitError):
+        build_tsv_dataset(wav_path, "clip.wav", req, max_total_samples=5000)

@@ -95,6 +95,8 @@ def test_timeline_static_assets_and_panel_markup() -> None:
             'id="toggle-text-btn"' in html and 'data-panel="text-panel" aria-pressed="true"' in html
         )
         assert 'id="file-input" class="sr-only"' in html
+        assert 'class="checkbox-field"><input id="export-modified-only" type="checkbox"' in html
+        assert 'id="export-tsv-btn" class="btn btn-sm" type="button" disabled>' in html
 
 
 def _run_node_module(script: str) -> None:
@@ -219,7 +221,7 @@ def test_annotation_store_and_editor_lifecycle() -> None:
     script = "\n".join(
         [
             "import assert from 'node:assert/strict';",
-            f"import {{ AnnotationStore, findTokenAtTime, spansOverlap }} from {urls['annotations']};",
+            f"import {{ AnnotationStore, buildExportSegments, findTokenAtTime, spansOverlap }} from {urls['annotations']};",
             f"import {{ InlineSpanEditor }} from {urls['editor']};",
             f"import {{ TimelineState }} from {urls['timeline']};",
             f"import {{ renderWaveform }} from {urls['waveform_panel']};",
@@ -339,6 +341,14 @@ def test_annotation_store_and_editor_lifecycle() -> None:
             "bars.length = 0;",
             "renderWaveform(wfCanvas, [0.5, 0.5], wfTl, 0.5, [{ start: 0.5 - 1e-7, end: 1.0 }]);",
             "assert.deepEqual(bars, [{ x: 0, color: '#4f8cff' }, { x: 100, color: '#ff5c6c' }]);",
+            "// buildExportSegments preserves cleared words and assigns boundary IPA once",
+            "const exportSegs = [{ id: 0, start: 0.0, end: 0.5, text: 'hello' }, { id: 1, start: 0.5, end: 1.0, text: 'fallback' }];",
+            "const exportWords = [{ segmentId: 0, original: 'hello', label: '' }];",
+            "const exportIpa = [{ original: 'a', ipa: 'a', start: 0.3, end: 0.6 }, { original: 'b', ipa: 'b', start: 0.6, end: 0.9 }];",
+            "const built = buildExportSegments(exportSegs, exportWords, exportIpa);",
+            "assert.equal(built[0].original_text, 'hello'); assert.equal(built[0].transcription, '');",
+            "assert.equal(built[0].ipa, 'a'); assert.equal(built[1].ipa, 'b');",
+            "assert.equal(built[1].transcription, 'fallback');",
         ]
     )
     _run_node_module(script)
