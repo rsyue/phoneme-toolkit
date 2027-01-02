@@ -397,6 +397,84 @@ def test_annotation_store_and_editor_lifecycle() -> None:
     _run_node_module(script)
 
 
+def test_settings_dialog_and_api_helpers() -> None:
+    """Verify Settings API helpers and dialog busy/error/checkbox transitions in Node."""
+    urls = _js_module_urls("api", "settings")
+    script = "\n".join(
+        [
+            "import assert from 'node:assert/strict';",
+            f"import {{ fetchSettings, checkForUpdates, installSettingsPackages }} from {urls['api']};",
+            f"import {{ initSettingsDialog }} from {urls['settings']};",
+            "const makeClassList = () => { const s = new Set(); return {",
+            "  add: (k) => s.add(k), remove: (k) => s.delete(k), contains: (k) => s.has(k),",
+            "  toggle: (k, f) => (f === undefined ? (s.has(k) ? (s.delete(k), false) : (s.add(k), true)) : (f ? s.add(k) : s.delete(k), f)) }; };",
+            "const makeEl = (tag) => {",
+            "  const handlers = {}; const children = []; const el = {",
+            "    tagName: tag.toUpperCase(), textContent: '', value: '', checked: false, disabled: false, hidden: false,",
+            "    dataset: {}, className: '', classList: makeClassList(), children,",
+            "    addEventListener(k, fn) { (handlers[k] ??= []).push(fn); },",
+            "    async dispatch(k) { for (const fn of (handlers[k] || [])) await fn({}); },",
+            "    append(...items) { children.push(...items); },",
+            "    setAttribute() {}, removeAttribute() {},",
+            "    showModal() { this.open = true; }, close() { this.open = false; },",
+            "    querySelectorAll(sel) { if (sel !== \"input[type='checkbox']\") return [];",
+            "      return children.flatMap((r) => r.children.filter((c) => c.tagName === 'INPUT')); },",
+            "  };",
+            "  return el;",
+            "};",
+            "const els = Object.fromEntries(['settings-btn','settings-dialog','settings-close-btn',",
+            "  'settings-version','settings-hardware','check-updates-btn','update-status',",
+            "  'install-update-btn','extras-list','install-extras-btn','settings-install-status'].map((id) => [id, makeEl('div')]));",
+            "globalThis.document = { getElementById: (id) => els[id] ?? null, createElement: (t) => makeEl(t) };",
+            "// api.js helpers success & error propagation",
+            "globalThis.fetch = async (url) => url.endsWith('/api/settings')",
+            "  ? { ok: true, json: async () => ({ version: '1.0.0', hardware: { startup_message: 'MPS ok' }, extras: [",
+            "      { id: 'acoustic', label: 'Acoustic', description: 'Wav2Vec2', download_size: '2 GB', installed: true },",
+            "      { id: 'openai-whisper', label: 'OpenAI', description: 'Whisper', download_size: '500 MB', installed: false } ] }) }",
+            "  : { ok: false, status: 502, json: async () => ({ detail: 'PyPI down' }) };",
+            "const sData = await fetchSettings(); assert.equal(sData.version, '1.0.0');",
+            "await assert.rejects(() => checkForUpdates(), /PyPI down/);",
+            "await assert.rejects(() => installSettingsPackages({ upgrade: true }), /PyPI down/);",
+            "// Dialog lifecycle, .error toggle, checkbox disabling, and refreshSettings error clearing",
+            "const statuses = [];",
+            "initSettingsDialog({ onStatus: (msg, err) => statuses.push([msg, err]) });",
+            "await els['settings-btn'].dispatch('click');",
+            "assert.equal(els['settings-version'].textContent, 'v1.0.0');",
+            "assert.equal(els['settings-hardware'].textContent, 'MPS ok');",
+            "let cbs = els['extras-list'].querySelectorAll(\"input[type='checkbox']\");",
+            "assert.equal(cbs.length, 2); assert.equal(cbs[0].disabled, true); assert.equal(cbs[1].disabled, false);",
+            "// Update check failure sets .error; retry success clears .error",
+            "await els['check-updates-btn'].dispatch('click');",
+            "assert.equal(els['update-status'].classList.contains('error'), true);",
+            "globalThis.fetch = async () => ({ ok: true, json: async () => ({ update_available: true, current_version: '1.0.0', latest_version: '2.0.0' }) });",
+            "await els['check-updates-btn'].dispatch('click');",
+            "assert.equal(els['update-status'].classList.contains('error'), false);",
+            "assert.equal(els['install-update-btn'].hidden, false);",
+            "// Empty selection shows non-error hint",
+            "await els['install-extras-btn'].dispatch('click');",
+            "assert.match(els['settings-install-status'].textContent, /Select at least one/);",
+            "assert.equal(els['settings-install-status'].classList.contains('error'), false);",
+            "// During install, all checkboxes are disabled; after success with transient refresh failure, .error is cleared",
+            "cbs[1].checked = true; let disabledDuringInstall = null;",
+            "globalThis.fetch = async (url) => {",
+            "  if (url.endsWith('/api/settings/install')) {",
+            "    disabledDuringInstall = cbs.map((c) => c.disabled);",
+            "    return { ok: true, json: async () => ({ ok: true, message: 'Installed ok.' }) };",
+            "  }",
+            "  return { ok: false, status: 500, json: async () => ({ detail: 'refresh glitch' }) };",
+            "};",
+            "await els['install-extras-btn'].dispatch('click');",
+            "await new Promise((r) => setTimeout(r, 0));",
+            "assert.deepEqual(disabledDuringInstall, [true, true]);",
+            "assert.equal(cbs[0].disabled, true); assert.equal(cbs[1].disabled, false);",
+            "assert.equal(els['settings-install-status'].textContent, 'Installed ok.');",
+            "assert.equal(els['settings-install-status'].classList.contains('error'), false);",
+            "assert.equal(statuses.at(-1)[0], 'Installed ok.');",
+        ]
+    )
+    _run_node_module(script)
+
+
 def test_waveform_duration_and_normalized_peaks_align() -> None:
     with TestClient(create_app(transcriber_factory=_FakeTranscriber)) as client:
         res = client.post(

@@ -13,6 +13,7 @@ function renderExtrasList(container, extras) {
     checkbox.value = extra.id;
     checkbox.checked = Boolean(extra.installed);
     checkbox.disabled = Boolean(extra.installed);
+    checkbox.dataset.installed = String(Boolean(extra.installed));
     checkbox.dataset.extraId = extra.id;
 
     const textWrap = document.createElement("span");
@@ -51,6 +52,9 @@ export function initSettingsDialog({ onStatus }) {
     checkBtn.disabled = busy;
     installUpdateBtn.disabled = busy;
     installExtrasBtn.disabled = busy;
+    for (const cb of extrasListEl.querySelectorAll("input[type='checkbox']")) {
+      cb.disabled = busy ? true : cb.dataset.installed === "true";
+    }
   }
 
   function selectedExtras() {
@@ -88,6 +92,7 @@ export function initSettingsDialog({ onStatus }) {
         onStatus?.(res.message, false);
         await refreshSettings();
         installStatusEl.textContent = res.message;
+        installStatusEl.classList.remove("error");
       }
     } catch (err) {
       installStatusEl.textContent = `Install failed: ${err.message}`;
@@ -100,6 +105,7 @@ export function initSettingsDialog({ onStatus }) {
   openBtn.addEventListener("click", async () => {
     installUpdateBtn.hidden = true;
     updateStatusEl.textContent = "";
+    updateStatusEl.classList.remove("error");
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
     await refreshSettings();
@@ -113,6 +119,7 @@ export function initSettingsDialog({ onStatus }) {
   checkBtn.addEventListener("click", async () => {
     setBusy(true);
     updateStatusEl.textContent = "Checking PyPI for updates...";
+    updateStatusEl.classList.remove("error");
     installUpdateBtn.hidden = true;
     try {
       const res = await checkForUpdates();
@@ -123,8 +130,10 @@ export function initSettingsDialog({ onStatus }) {
       } else {
         updateStatusEl.textContent = `You are up to date (v${res.current_version}).`;
       }
+      updateStatusEl.classList.remove("error");
     } catch (err) {
       updateStatusEl.textContent = err.message;
+      updateStatusEl.classList.add("error");
     } finally {
       setBusy(false);
     }
