@@ -53,7 +53,7 @@ export class SelectionState {
   }
 }
 
-export function attachPointerInteraction(element, timeline, selection, onSeekAndPlay) {
+export function attachPointerInteraction(element, timeline, selection, onSeek) {
   let dragStartX = null;
   let dragStartTime = 0;
   let dragging = false;
@@ -86,9 +86,13 @@ export function attachPointerInteraction(element, timeline, selection, onSeekAnd
     const wasDragging = dragging;
     dragStartX = null;
     dragging = false;
-    if (!wasDragging) {
-      onSeekAndPlay(timeline.xToTime(endX));
+    if (wasDragging) {
+      if (selection.hasRange()) onSeek(selection.start);
+      return;
     }
+    const clickTime = timeline.xToTime(endX);
+    selection.clear();
+    onSeek(clickTime);
   };
 
   element.addEventListener("pointerup", finish);

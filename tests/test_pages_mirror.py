@@ -129,6 +129,9 @@ def test_build_page_renders_real_readme_without_relative_repo_links() -> None:
     assert 'property="og:image"' in page
     assert 'rel="icon" type="image/png" sizes="64x64"' in page
     assert 'img[alt*="logo" i]' in page
+    assert 'p[align="center"] { text-align: center; }' in page
+    assert page.count('<p align="center"><img ') == 5
+    assert page.count('<p align="center">') == 7
     assert 'href="LICENSE"' not in page
     assert 'href="examples/sample.wav"' not in page
     assert 'src="docs/images/' not in page

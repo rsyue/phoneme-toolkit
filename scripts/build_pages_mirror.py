@@ -50,6 +50,7 @@ h2 { border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 img { max-width: 100%; height: auto; border-radius: 6px; }
+p[align="center"] { text-align: center; }
 img[alt*="logo" i] { background: #ffffff; padding: 10px; border-radius: 12px; }
 code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.9em; background: var(--card); padding: 0.15em 0.35em; border-radius: 4px; }
 pre { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; }

@@ -90,16 +90,23 @@ export class PlaybackController {
     return this.audio.currentTime || 0;
   }
 
-  seekAndPlay(timeSec) {
+  /** Move the playhead to `timeSec` without starting playback (pauses if playing by default). */
+  seek(timeSec, { pause = true } = {}) {
     if (this.timeline.duration <= 0 || !Number.isFinite(timeSec)) return;
+    if (pause && !this.audio.paused) this.audio.pause();
     const clamped = Math.max(0, Math.min(this.timeline.duration, timeSec));
     this._stopAt =
       this.selection.hasRange() && clamped >= this.selection.start && clamped < this.selection.end
         ? this.selection.end
         : null;
     this.audio.currentTime = clamped;
-    this.audio.play().catch(() => {});
     this.onUpdate();
+  }
+
+  seekAndPlay(timeSec) {
+    if (this.timeline.duration <= 0 || !Number.isFinite(timeSec)) return;
+    this.seek(timeSec, { pause: false });
+    this.audio.play().catch(() => {});
   }
 
   togglePlayPause() {
@@ -109,18 +116,11 @@ export class PlaybackController {
       return;
     }
     if (this.selection.hasRange()) {
-      const now = this.currentTime();
-      const target = now < this.selection.start || now >= this.selection.end ? this.selection.start : now;
-      this.seekAndPlay(target);
+      this.seekAndPlay(this.selection.start);
       return;
     }
     this._stopAt = null;
     this.audio.play().catch(() => {});
-  }
-
-  playSelection() {
-    if (!this.selection.hasRange()) return;
-    this.seekAndPlay(this.selection.start);
   }
 
   _startLoop() {
@@ -128,7 +128,7 @@ export class PlaybackController {
     const tick = () => {
       const now = this.currentTime();
       const limit = this._stopAt;
-      if (limit !== null && now >= limit) {
+      if (!this.audio.seeking && limit !== null && now >= limit) {
         if (this.selection.loop && this.selection.hasRange()) {
           this.audio.currentTime = this.selection.start;
         } else {

@@ -117,7 +117,7 @@ def _is_cross_origin_post(scope: Scope) -> bool:
     return (parsed.scheme.lower(), parsed.netloc.lower()) != (expected_scheme, host.lower())
 
 
-def _wrap_security_headers(send: Send) -> Send:
+def _wrap_security_headers(send: Send, *, no_store: bool = False) -> Send:
     async def send_with_headers(message: Message) -> None:
         if message["type"] == "http.response.start":
             existing = list(message.get("headers", ()))
@@ -125,6 +125,8 @@ def _wrap_security_headers(send: Send) -> Send:
             for key, value in _SECURITY_HEADERS:
                 if key not in present:
                     existing.append((key, value))
+            if no_store and b"cache-control" not in present:
+                existing.append((b"cache-control", b"no-store"))
             message = {**message, "headers": existing}
         await send(message)
 
@@ -198,7 +200,10 @@ class _SecurityAndLimitsMiddleware:
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
-        send_with_headers = _wrap_security_headers(send)
+        path = scope.get("path", "")
+        send_with_headers = _wrap_security_headers(
+            send, no_store=path == "/" or path.startswith("/static/")
+        )
         if _is_cross_origin_post(scope):
             resp = JSONResponse(status_code=403, content={"detail": "Cross-origin POST rejected."})
             await resp(scope, receive, send_with_headers)
