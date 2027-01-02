@@ -1,6 +1,7 @@
 """Tests for building the standalone GitHub Pages README mirror."""
 
 import importlib.util
+from html.parser import HTMLParser
 from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]  # PyYAML does not bundle type stubs
@@ -122,6 +123,38 @@ def test_nested_bullets_and_indented_code_fence_render_cleanly() -> None:
     assert '<pre><code class="language-python">x = 1</code></pre>' in rendered
 
 
+class _ImageAndBadgeParser(HTMLParser):
+    """Collect image placement inside centered paragraphs and linked badge pairs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._in_center_p = False
+        self._href_stack: list[str] = []
+        self.repo_images: list[tuple[str, bool]] = []
+        self.linked_images: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        t = tag.lower()
+        if t == "p":
+            self._in_center_p = attr_map.get("align", "").lower() == "center"
+        elif t == "a":
+            self._href_stack.append(attr_map.get("href", ""))
+        elif t == "img":
+            src = attr_map.get("src", "")
+            if "/docs/images/" in src:
+                self.repo_images.append((src, self._in_center_p))
+            if self._href_stack:
+                self.linked_images.append((self._href_stack[-1], src))
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "p":
+            self._in_center_p = False
+        elif t == "a" and self._href_stack:
+            self._href_stack.pop()
+
+
 def test_build_page_renders_real_readme_without_relative_repo_links() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     page = _MOD.build_page(readme)
@@ -130,8 +163,17 @@ def test_build_page_renders_real_readme_without_relative_repo_links() -> None:
     assert 'rel="icon" type="image/png" sizes="64x64"' in page
     assert 'img[alt*="logo" i]' in page
     assert 'p[align="center"] { text-align: center; }' in page
-    assert page.count('<p align="center"><img ') == 5
-    assert page.count('<p align="center">') == 7
+    parser = _ImageAndBadgeParser()
+    parser.feed(page)
+    parser.close()
+    assert len(parser.repo_images) >= 6
+    assert all(is_centered for _src, is_centered in parser.repo_images), parser.repo_images
+    pypi_url = "https://pypi.org/project/phoneme-toolkit/"
+    assert (pypi_url, "https://img.shields.io/pypi/v/phoneme-toolkit.svg") in parser.linked_images
+    assert (
+        pypi_url,
+        "https://img.shields.io/pypi/status/phoneme-toolkit.svg",
+    ) in parser.linked_images
     assert 'href="LICENSE"' not in page
     assert 'href="examples/sample.wav"' not in page
     assert 'src="docs/images/' not in page

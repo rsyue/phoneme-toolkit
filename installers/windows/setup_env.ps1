@@ -30,7 +30,7 @@ New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 $venvDir = Join-Path $InstallDir ".venv"
 $venvPython = Join-Path $venvDir "Scripts\python.exe"
 
-& $uv venv --python 3.12 $venvDir
+& $uv venv --allow-existing --python 3.12 $venvDir
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to create virtual environment at $venvDir (exit code $LASTEXITCODE)."
 }

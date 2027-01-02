@@ -35,10 +35,26 @@ Name: "{autodesktop}\Phoneme Toolkit"; Filename: "powershell.exe"; Parameters: "
 Name: "{autoprograms}\Phoneme Toolkit"; Filename: "powershell.exe"; Parameters: "-NoExit -ExecutionPolicy Bypass -File ""{app}\launch.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\favicon.ico"
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup_env.ps1"" -InstallDir ""{app}"""; StatusMsg: "Creating Python environment and installing Phoneme Toolkit..."; Flags: waituntilterminated
-Filename: "powershell.exe"; Parameters: "-NoExit -ExecutionPolicy Bypass -File ""{app}\launch.ps1"""; Description: "Launch Phoneme Toolkit"; Flags: nowait postinstall skipifsilent
+Filename: "powershell.exe"; Parameters: "-NoExit -ExecutionPolicy Bypass -File ""{app}\launch.ps1"""; Description: "Launch Phoneme Toolkit"; Flags: nowait postinstall skipifsilent; Check: IsSetupSucceeded
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\.venv"
 
 [Code]
+var
+  SetupSucceeded: Boolean;
+  SetupExitCode: Integer;
+
+function IsSetupSucceeded(): Boolean;
+begin
+  Result := SetupSucceeded;
+end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := SetupExitCode;
+end;
+
 function FindUvExecutable(): String;
 var
   Candidate: String;
@@ -100,4 +116,57 @@ begin
 
   if FindUvExecutable() = '' then
     Result := 'uv was installed but could not be found on PATH. Restart Windows or add uv to PATH and re-run setup.';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+  PowerShellExe: String;
+  ErrMsg: String;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+
+  SetupSucceeded := False;
+  SetupExitCode := 1;
+  ResultCode := -1;
+  PowerShellExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  if not Exec(
+    PowerShellExe,
+    ExpandConstant('-NoProfile -ExecutionPolicy Bypass -File "{app}\setup_env.ps1" -InstallDir "{app}"'),
+    '',
+    SW_SHOW,
+    ewWaitUntilTerminated,
+    ResultCode
+  ) then
+  begin
+    ErrMsg := 'Failed to start PowerShell to set up the Python environment: ' + SysErrorMessage(ResultCode);
+    Log(ErrMsg);
+    SuppressibleMsgBox(ErrMsg, mbError, MB_OK, IDOK);
+    Exit;
+  end;
+
+  if ResultCode <> 0 then
+  begin
+    SetupExitCode := ResultCode;
+    ErrMsg :=
+      'Failed to create the Phoneme Toolkit Python environment (exit code ' + IntToStr(ResultCode) + ').' + #13#10 + #13#10 +
+      'Verify your internet connection and that uv is working, then re-run this installer.';
+    Log(ErrMsg);
+    SuppressibleMsgBox(ErrMsg, mbError, MB_OK, IDOK);
+    Exit;
+  end;
+
+  SetupSucceeded := True;
+  SetupExitCode := 0;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and (not SetupSucceeded) then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := 'Phoneme Toolkit Setup Incomplete';
+    WizardForm.FinishedLabel.Caption :=
+      'Files were copied, but creating the Python environment failed. Check your connection and uv installation, then re-run this installer.';
+  end;
 end;

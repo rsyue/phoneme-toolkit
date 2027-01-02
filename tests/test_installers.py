@@ -1,7 +1,12 @@
 """Tests validating macOS, Linux, and Windows installers and release build workflow."""
 
+import base64
+import io
+import os
 import shutil
 import subprocess
+import sys
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -58,8 +63,9 @@ def test_shell_installers_pass_syntax_check() -> None:
         assert res.returncode == 0, f"{script.name}: {res.stderr}"
 
 
-def test_macos_installer_contains_required_wizard_steps() -> None:
-    applescript = (MACOS_DIR / "install_app.applescript").read_text(encoding="utf-8")
+def test_macos_installer_contains_required_wizard_steps(tmp_path: Path) -> None:
+    script_path = MACOS_DIR / "install_app.applescript"
+    applescript = script_path.read_text(encoding="utf-8")
     assert "PhonemeToolkit.icns" in applescript
     assert "Install uv?" in applescript
     assert "https://astral.sh/uv/install.sh" in applescript
@@ -70,6 +76,20 @@ def test_macos_installer_contains_required_wizard_steps() -> None:
     assert "Assets.car" in applescript
     assert "CFBundleIconName" in applescript
     assert "codesign --force --sign -" in applescript
+    assert 'do shell script "set -eu\n' in applescript
+    assert 'do shell script "set -euo pipefail' not in applescript
+
+    if sys.platform == "darwin":
+        osacompile = shutil.which("osacompile")
+        if osacompile is not None:
+            out_app = tmp_path / "Installer.app"
+            compiled = subprocess.run(  # noqa: S603 -- fixed macOS osacompile check
+                [osacompile, "-o", str(out_app), str(script_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert compiled.returncode == 0, compiled.stderr
 
     build_sh = (MACOS_DIR / "build_dmg.sh").read_text(encoding="utf-8")
     assert "docs/images/logo.png" in build_sh
@@ -79,6 +99,7 @@ def test_macos_installer_contains_required_wizard_steps() -> None:
     assert "Assets.car" in build_sh and "CFBundleIconName" in build_sh
     assert "setIconForFileOptions" in build_sh
     assert "codesign --force --sign -" in build_sh
+    assert "Python 3.11+" in build_sh and "sys.version_info >= (3, 11)" in build_sh
 
 
 def test_linux_installer_and_self_extracting_bundle(tmp_path: Path) -> None:
@@ -87,12 +108,16 @@ def test_linux_installer_and_self_extracting_bundle(tmp_path: Path) -> None:
         "zenity",
         "kdialog",
         "https://astral.sh/uv/install.sh",
+        "xdg-user-dir DESKTOP",
         "phoneme-toolkit.desktop",
         "Terminal=true",
         "Icon=$icon_dest",
         'DEFAULT_DIR="$HOME/phoneme-toolkit"',
     ):
         assert token in script_text
+
+    build_sh = (LINUX_DIR / "build_linux_installer.sh").read_text(encoding="utf-8")
+    assert "Python 3.11+" in build_sh and "sys.version_info >= (3, 11)" in build_sh
 
     bash = _require_bash()
     out_dir = tmp_path / "installers"
@@ -112,6 +137,17 @@ def test_linux_installer_and_self_extracting_bundle(tmp_path: Path) -> None:
     )
     assert syntax.returncode == 0, syntax.stderr
 
+    marker = "\n__ARCHIVE_BELOW__\n"
+    encoded = content.split(marker, 1)[1]
+    archive_bytes = base64.b64decode(encoded)
+    extract_dir = tmp_path / "extracted"
+    extract_dir.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tar:
+        tar.extractall(path=extract_dir, filter="data")
+    for name in ("install-phoneme-toolkit.sh", "logo.png", "favicon.png"):
+        target = extract_dir / name
+        assert target.is_file() and target.stat().st_size > 0, f"Missing payload file: {name}"
+
 
 def test_windows_installer_script_and_launchers() -> None:
     iss = (WINDOWS_DIR / "phoneme-toolkit.iss").read_text(encoding="utf-8")
@@ -130,12 +166,21 @@ def test_windows_installer_script_and_launchers() -> None:
         "-NoExit -ExecutionPolicy Bypass -File",
         r"{app}\launch.ps1",
         r"{app}\setup_env.ps1",
+        "[UninstallDelete]",
+        r"{app}\.venv",
+        "CurStepChanged",
+        "SuppressibleMsgBox",
+        "GetCustomSetupExitCode",
+        r"{sys}\WindowsPowerShell\v1.0\powershell.exe",
+        "mbError",
+        "IsSetupSucceeded",
     ):
         assert token in iss, f"Missing {token!r} in phoneme-toolkit.iss"
 
     setup_ps1 = (WINDOWS_DIR / "setup_env.ps1").read_text(encoding="utf-8")
     assert "uv" in setup_ps1
-    assert "venv --python 3.12" in setup_ps1
+    assert "--allow-existing" in setup_ps1
+    assert "--python 3.12" in setup_ps1
     assert "pip install --python" in setup_ps1
     assert "phoneme-toolkit" in setup_ps1
 
@@ -171,6 +216,9 @@ def test_build_installers_workflow_security_and_structure() -> None:
     assert jobs["build-macos"]["runs-on"] == "macos-latest"
     assert jobs["build-linux"]["runs-on"] == "ubuntu-latest"
     assert jobs["build-windows"]["runs-on"] == "windows-latest"
+    for step in jobs["build-windows"]["steps"]:
+        if "run" in step:
+            assert step.get("shell") == "powershell"
 
     attach = jobs["attach-release"]
     assert set(attach["needs"]) == {"build-macos", "build-linux", "build-windows"}
@@ -189,3 +237,27 @@ def test_build_installers_workflow_security_and_structure() -> None:
                 assert SHA_PIN_RE.match(uses), f"Unpinned action in {job_name}: {uses}"
                 if uses.startswith("actions/checkout@"):
                     assert step.get("with", {}).get("persist-credentials") is False
+
+
+def test_windows_powershell_scripts_syntax() -> None:
+    pwsh = shutil.which("pwsh")
+    if pwsh is None:
+        pytest.skip("pwsh is not available")
+    for script in (
+        WINDOWS_DIR / "setup_env.ps1",
+        WINDOWS_DIR / "launch.ps1",
+        WINDOWS_DIR / "build_windows_installer.ps1",
+    ):
+        parse_cmd = (
+            "$errs = $null; "
+            "[void][System.Management.Automation.Language.Parser]::ParseFile($env:TARGET_SCRIPT, [ref]$null, [ref]$errs); "
+            "if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.Message }; exit 1 }"
+        )
+        res = subprocess.run(  # noqa: S603 -- fixed repo PowerShell syntax check
+            [pwsh, "-NoProfile", "-Command", parse_cmd],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "TARGET_SCRIPT": str(script)},
+        )
+        assert res.returncode == 0, f"{script.name}: {res.stderr}"
