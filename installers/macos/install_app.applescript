@@ -83,11 +83,22 @@ chmod +x " & qDir & "/launch.command"
   set qLaunchTarget to quoted form of (installDir & "/launch.command")
   set launchScript to "set target to do shell script \"cat \" & quoted form of (POSIX path of (path to me) & \"Contents/Resources/launch_path\")" & linefeed & "do shell script \"open -a Terminal \" & quoted form of target"
   try
-    do shell script "rm -rf " & qDesktopApp & "
+    do shell script "set -euo pipefail
+rm -rf " & qDesktopApp & "
 osacompile -o " & qDesktopApp & " -e " & quoted form of launchScript & "
+rm -f " & qDesktopApp & "/Contents/Resources/Assets.car " & qDesktopApp & "/Contents/Resources/applet.icns
 mkdir -p " & qDesktopApp & "/Contents/Resources
 printf '%s' " & qLaunchTarget & " > " & qDesktopApp & "/Contents/Resources/launch_path
-cp " & qIcon & " " & qDesktopApp & "/Contents/Resources/applet.icns"
+cp " & qIcon & " " & qDesktopApp & "/Contents/Resources/PhonemeToolkit.icns
+cp " & qIcon & " " & qDesktopApp & "/Contents/Resources/applet.icns
+PLIST=" & qDesktopApp & "/Contents/Info.plist
+/usr/libexec/PlistBuddy -c 'Delete :CFBundleIconName' \"$PLIST\" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIconFile PhonemeToolkit' \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string PhonemeToolkit' \"$PLIST\"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleName Phoneme Toolkit' \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Add :CFBundleName string Phoneme Toolkit' \"$PLIST\"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier io.github.rsyue.phoneme-toolkit.launcher' \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string io.github.rsyue.phoneme-toolkit.launcher' \"$PLIST\"
+codesign --force --sign - " & qDesktopApp & " >/dev/null 2>&1
+touch " & qDesktopApp & "
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f " & qDesktopApp & " >/dev/null 2>&1 || true"
   on error errMsg
     display dialog "Installed Phoneme Toolkit, but could not create the Desktop shortcut:" & return & errMsg ¬
       with title "Phoneme Toolkit Installer" buttons {"OK"} default button "OK" with icon caution

@@ -38,10 +38,18 @@ def test_macos_installer_contains_required_wizard_steps() -> None:
     assert "PhonemeToolkit" in applescript
     assert "open -a Terminal" in applescript
     assert "Phoneme Toolkit.app" in applescript
+    assert "Assets.car" in applescript
+    assert "CFBundleIconName" in applescript
+    assert "codesign --force --sign -" in applescript
 
     build_sh = (MACOS_DIR / "build_dmg.sh").read_text(encoding="utf-8")
     assert "docs/images/logo.png" in build_sh
-    assert "iconutil" in build_sh and "osacompile" in build_sh and "hdiutil" in build_sh
+    assert "iconutil" in build_sh and "osacompile" in build_sh
+    assert "diskutil image create from" in build_sh and "hdiutil" in build_sh
+    assert ".VolumeIcon.icns" in build_sh
+    assert "Assets.car" in build_sh and "CFBundleIconName" in build_sh
+    assert "setIconForFileOptions" in build_sh
+    assert "codesign --force --sign -" in build_sh
 
 
 def test_linux_installer_and_self_extracting_bundle(tmp_path: Path) -> None:

@@ -29,20 +29,46 @@ STAGING_DIR="$WORK_DIR/staging"
 APP_DIR="$STAGING_DIR/Install Phoneme Toolkit.app"
 mkdir -p "$STAGING_DIR"
 osacompile -o "$APP_DIR" "$SCRIPT_SRC"
+rm -f "$APP_DIR/Contents/Resources/Assets.car" "$APP_DIR/Contents/Resources/applet.icns"
 mkdir -p "$APP_DIR/Contents/Resources"
 cp "$WORK_DIR/PhonemeToolkit.icns" "$APP_DIR/Contents/Resources/PhonemeToolkit.icns"
 cp "$WORK_DIR/PhonemeToolkit.icns" "$APP_DIR/Contents/Resources/applet.icns"
 cp "$LOGO_PNG" "$APP_DIR/Contents/Resources/logo.png"
 
 PLIST="$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile PhonemeToolkit" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string PhonemeToolkit" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName Phoneme Toolkit Installer" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Add :CFBundleName string Phoneme Toolkit Installer" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier io.github.rsyue.phoneme-toolkit.installer" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string io.github.rsyue.phoneme-toolkit.installer" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VERSION" "$PLIST"
+codesign --force --sign - "$APP_DIR" >/dev/null 2>&1
+touch "$APP_DIR"
+
+# Embed the custom volume icon inside the DMG filesystem so mounted volumes show the brand icon.
+cp "$WORK_DIR/PhonemeToolkit.icns" "$STAGING_DIR/.VolumeIcon.icns"
+xattr -wx com.apple.FinderInfo "0000000000000000040000000000000000000000000000000000000000000000" "$STAGING_DIR"
 
 DMG_PATH="$OUT_DIR/phoneme-toolkit-${VERSION}-macos.dmg"
 rm -f "$DMG_PATH"
-hdiutil create -volname "Phoneme Toolkit Installer" -srcfolder "$STAGING_DIR" -ov -format UDZO "$DMG_PATH" >/dev/null
+if diskutil image create from --help >/dev/null 2>&1; then
+  diskutil image create from --format UDZO --volumeName "Phoneme Toolkit Installer" "$STAGING_DIR" "$DMG_PATH" >/dev/null
+else
+  hdiutil create -volname "Phoneme Toolkit Installer" -srcfolder "$STAGING_DIR" -ov -format UDZO "$DMG_PATH" >/dev/null
+fi
+
+# Apply a custom Finder icon to the .dmg file itself when AppKit is available.
+osascript -l JavaScript -e '
+ObjC.import("AppKit");
+function run(argv) {
+  var img = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  if (img && !img.isNil()) {
+    $.NSWorkspace.sharedWorkspace.setIconForFileOptions(img, argv[1], 0);
+  }
+}
+' "$WORK_DIR/PhonemeToolkit.icns" "$DMG_PATH" >/dev/null 2>&1 || true
+
 echo "Built $DMG_PATH"
