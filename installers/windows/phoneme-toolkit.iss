@@ -1,0 +1,103 @@
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+
+[Setup]
+AppId={{B48C8D4A-8D6E-498E-B5A4-2F2A56B45B82}
+AppName=Phoneme Toolkit
+AppVersion={#MyAppVersion}
+AppPublisher=rsyue
+AppPublisherURL=https://github.com/rsyue/phoneme-toolkit
+DefaultDirName={localappdata}\PhonemeToolkit
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+OutputDir=..\..\dist\installers
+OutputBaseFilename=phoneme-toolkit-{#MyAppVersion}-windows-setup
+SetupIconFile=..\..\src\phoneme_toolkit\static\favicon.ico
+WizardImageFile=build\wizard-banner.bmp
+WizardSmallImageFile=build\wizard-small.bmp
+WizardStyle=modern
+Compression=lzma2
+SolidCompression=yes
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: checkedonce
+
+[Files]
+Source: "launch.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "setup_env.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\src\phoneme_toolkit\static\favicon.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\docs\images\logo.png"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autodesktop}\Phoneme Toolkit"; Filename: "powershell.exe"; Parameters: "-NoExit -ExecutionPolicy Bypass -File ""{app}\launch.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\favicon.ico"; Tasks: desktopicon
+Name: "{autoprograms}\Phoneme Toolkit"; Filename: "powershell.exe"; Parameters: "-NoExit -ExecutionPolicy Bypass -File ""{app}\launch.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\favicon.ico"
+
+[Run]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup_env.ps1"" -InstallDir ""{app}"""; StatusMsg: "Creating Python environment and installing Phoneme Toolkit..."; Flags: waituntilterminated
+Filename: "powershell.exe"; Parameters: "-NoExit -ExecutionPolicy Bypass -File ""{app}\launch.ps1"""; Description: "Launch Phoneme Toolkit"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function FindUvExecutable(): String;
+var
+  Candidate: String;
+  ResultCode: Integer;
+begin
+  Result := '';
+  if Exec('where.exe', 'uv', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+  begin
+    Result := 'uv';
+    Exit;
+  end;
+
+  Candidate := ExpandConstant('{%USERPROFILE}\.local\bin\uv.exe');
+  if FileExists(Candidate) then
+  begin
+    Result := Candidate;
+    Exit;
+  end;
+
+  Candidate := ExpandConstant('{%USERPROFILE}\.cargo\bin\uv.exe');
+  if FileExists(Candidate) then
+  begin
+    Result := Candidate;
+    Exit;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  if FindUvExecutable() <> '' then
+    Exit;
+
+  if MsgBox(
+    'uv is not installed yet.' + #13#10 + #13#10 +
+    'Install uv now from https://astral.sh/uv/install.ps1 so Phoneme Toolkit can create its Python environment?',
+    mbConfirmation,
+    MB_YESNO
+  ) <> IDYES then
+  begin
+    Result := 'Installation cancelled because uv is required.';
+    Exit;
+  end;
+
+  if not Exec(
+    'powershell.exe',
+    '-NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"',
+    '',
+    SW_SHOW,
+    ewWaitUntilTerminated,
+    ResultCode
+  ) or (ResultCode <> 0) then
+  begin
+    Result := 'Failed to install uv automatically. Install it manually from https://astral.sh/uv/install.ps1 and re-run setup.';
+    Exit;
+  end;
+
+  if FindUvExecutable() = '' then
+    Result := 'uv was installed but could not be found on PATH. Restart Windows or add uv to PATH and re-run setup.';
+end;
