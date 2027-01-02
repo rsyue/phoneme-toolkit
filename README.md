@@ -4,6 +4,8 @@
 
 # Phoneme Toolkit
 
+[![PyPI version](https://img.shields.io/pypi/v/phoneme-toolkit.svg)](https://pypi.org/project/phoneme-toolkit/)
+[![PyPI status](https://img.shields.io/pypi/status/phoneme-toolkit.svg)](https://pypi.org/project/phoneme-toolkit/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/rsyue/phoneme-toolkit/blob/main/LICENSE)
 
 Whisper speech-to-text toolkit with pluggable backends (`faster-whisper` by default, optional `openai-whisper`), word-level timestamps, waveform extraction, and IPA alignment.
@@ -95,7 +97,7 @@ Supported `--model` values (default: `base`): `tiny`, `tiny.en`, `base`, `base.e
 Optional flags (run `uv run phoneme-toolkit transcribe --help` for full details):
 - `--backend {faster-whisper,openai-whisper}` (default: `faster-whisper`)
 - `--language <code>` (optional ISO code; blank auto-detects)
-- `--device {auto,cpu,cuda,mps}` (default: `auto`; on launch, detects Apple Silicon `mps`, NVIDIA `cuda`, or AMD ROCm and prints the active device, falling back to `cpu` when unavailable or unsupported—`faster-whisper` uses `cuda` or `cpu`)
+- `--device {auto,cpu,cuda,mps}` (default: `auto`; on launch, detects Apple Silicon `mps`, NVIDIA `cuda`, or AMD ROCm and prints the active device—always on `serve`, and when `--device auto` is passed on `transcribe`—falling back to `cpu` when unavailable or unsupported; `faster-whisper` uses `cuda` or `cpu`)
 - `--compute-type <type>` (`faster-whisper` only, default: `int8`)
 - `--no-vad` (`faster-whisper` only)
 - `--align {none,energy,forced}` (default: `energy`)

@@ -80,6 +80,11 @@ def _detect_apple_silicon() -> HardwareInfo:
                 "(faster-whisper runs on ARM64 cpu)."
             ),
         )
+    fallback_reason = (
+        "install torch via the 'acoustic' extra to enable mps"
+        if torch_mod is None
+        else "PyTorch is installed, but mps is unavailable on this host"
+    )
     return HardwareInfo(
         platform_label="macOS ARM64 (Apple Silicon)",
         torch_device="cpu",
@@ -87,10 +92,7 @@ def _detect_apple_silicon() -> HardwareInfo:
         accelerator_name="Apple Silicon",
         is_apple_silicon=True,
         is_rocm=False,
-        startup_message=(
-            "Apple Silicon detected — optimizing for ARM64 cpu "
-            "(install torch via the 'acoustic' extra to enable mps)."
-        ),
+        startup_message=(f"Apple Silicon detected — optimizing for ARM64 cpu ({fallback_reason})."),
     )
 
 
@@ -102,12 +104,7 @@ def _torch_gpu_name(torch_cuda: object) -> str:
         return "GPU"
 
 
-def detect_hardware() -> HardwareInfo:
-    """Inspect the host OS, PyTorch, and CTranslate2 runtimes and return device recommendations."""
-    arch = platform.machine().lower()
-    if sys.platform == "darwin" and arch in {"arm64", "aarch64"}:
-        return _detect_apple_silicon()
-
+def _detect_cuda_or_rocm(label: str) -> HardwareInfo | None:
     torch_mod = _probe_torch()
     torch_cuda = getattr(torch_mod, "cuda", None) if torch_mod is not None else None
     cuda_available = False
@@ -117,7 +114,6 @@ def detect_hardware() -> HardwareInfo:
         except (RuntimeError, AttributeError) as err:
             logger.debug("torch CUDA availability check failed: %s", err)
 
-    label = f"{sys.platform} {platform.machine()}"
     if cuda_available and torch_cuda is not None:
         is_rocm = bool(getattr(getattr(torch_mod, "version", None), "hip", None))
         name = _torch_gpu_name(torch_cuda)
@@ -126,10 +122,7 @@ def detect_hardware() -> HardwareInfo:
             "cpu" if is_rocm else ("cuda" if _probe_ctranslate2_cuda() else "cpu")
         )
         msg = f"{kind} device detected ({name}) — setting device to cuda"
-        if ct2_device == "cpu":
-            msg += " (faster-whisper falls back to cpu)."
-        else:
-            msg += "."
+        msg += " (faster-whisper falls back to cpu)." if ct2_device == "cpu" else "."
         return HardwareInfo(
             platform_label=label,
             torch_device="cuda",
@@ -153,6 +146,19 @@ def detect_hardware() -> HardwareInfo:
                 "(PyTorch models use cpu)."
             ),
         )
+    return None
+
+
+def detect_hardware() -> HardwareInfo:
+    """Inspect the host OS, PyTorch, and CTranslate2 runtimes and return device recommendations."""
+    arch = platform.machine().lower()
+    if sys.platform == "darwin" and arch in {"arm64", "aarch64"}:
+        return _detect_apple_silicon()
+
+    label = f"{sys.platform} {platform.machine()}"
+    gpu_info = _detect_cuda_or_rocm(label)
+    if gpu_info is not None:
+        return gpu_info
 
     return HardwareInfo(
         platform_label=label,
@@ -188,6 +194,7 @@ def resolve_torch_device(requested: str, info: HardwareInfo | None = None) -> To
             return "cuda"
         logger.warning("Requested device 'cuda' is unavailable; falling back to cpu.")
         return "cpu"
+    logger.warning("Requested device %r is unsupported by PyTorch; falling back to cpu.", requested)
     return "cpu"
 
 
