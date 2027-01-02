@@ -29,8 +29,6 @@ const audioEl = $("audio-player");
 const playPauseBtn = $("play-pause-btn");
 const selStartInput = $("sel-start-input");
 const selEndInput = $("sel-end-input");
-const playSelBtn = $("play-sel-btn");
-const clearSelBtn = $("clear-sel-btn");
 const loopBtn = $("loop-btn");
 const editCountReadout = $("edit-count-readout");
 const resetEditsBtn = $("reset-edits-btn");
@@ -171,8 +169,6 @@ timeline.subscribe(() => {
 });
 selection.subscribe(() => {
   const active = selection.hasRange();
-  playSelBtn.disabled = !active;
-  clearSelBtn.disabled = !active;
   loopBtn.classList.toggle("is-active", selection.loop);
   loopBtn.setAttribute("aria-pressed", String(selection.loop));
   if (document.activeElement !== selStartInput) selStartInput.value = active ? selection.start.toFixed(3) : "";
@@ -279,8 +275,6 @@ function applySelectionInputs() {
 selStartInput.addEventListener("change", applySelectionInputs);
 selEndInput.addEventListener("change", applySelectionInputs);
 playPauseBtn.addEventListener("click", () => player.togglePlayPause());
-playSelBtn.addEventListener("click", () => player.playSelection());
-clearSelBtn.addEventListener("click", () => selection.clear());
 loopBtn.addEventListener("click", () => selection.setLoop(!selection.loop));
 resetEditsBtn.addEventListener("click", () => {
   closeEditors();

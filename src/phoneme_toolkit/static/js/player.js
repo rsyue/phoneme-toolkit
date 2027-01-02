@@ -123,17 +123,12 @@ export class PlaybackController {
     this.audio.play().catch(() => {});
   }
 
-  playSelection() {
-    if (!this.selection.hasRange()) return;
-    this.seekAndPlay(this.selection.start);
-  }
-
   _startLoop() {
     if (this._raf !== null) return;
     const tick = () => {
       const now = this.currentTime();
       const limit = this._stopAt;
-      if (limit !== null && now >= limit) {
+      if (!this.audio.seeking && limit !== null && now >= limit) {
         if (this.selection.loop && this.selection.hasRange()) {
           this.audio.currentTime = this.selection.start;
         } else {

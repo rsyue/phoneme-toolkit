@@ -97,6 +97,9 @@ def test_timeline_static_assets_and_panel_markup() -> None:
         assert 'id="file-input" class="sr-only"' in html
         assert 'class="checkbox-field"><input id="export-modified-only" type="checkbox"' in html
         assert 'id="export-tsv-btn" class="btn btn-sm" type="button" disabled>' in html
+        assert 'id="play-sel-btn"' not in html and 'id="clear-sel-btn"' not in html
+        assert client.get("/").headers.get("cache-control") == "no-store"
+        assert client.get("/static/js/app.js").headers.get("cache-control") == "no-store"
 
 
 def _run_node_module(script: str) -> None:
@@ -189,16 +192,29 @@ def test_static_js_state_helpers() -> None:
             "ptrCtrl.togglePlayPause(); assert.equal(plays, 4); assert.equal(ptrAudio.currentTime, 3.5); assert.equal(ptrCtrl._stopAt, null);",
             "plays = 0; audio.paused = true;",
             "selState.setRange(8, 10, 10); selState.setLoop(true);",
-            "ctrl.playSelection(); assert.equal(plays, 1);",
+            "ctrl.togglePlayPause(); assert.equal(plays, 1);",
             "audio.currentTime = 7.999; selState.setLoop(false); assert.equal(ctrl._stopAt, 10);",
             "selState.setLoop(true); audio.currentTime = 8; audio.paused = true; listeners.ended();",
             "assert.equal(plays, 2); assert.equal(audio.currentTime, 8);",
             "selState.setRange(8, 9.5, 10); assert.equal(ctrl._stopAt, 9.5);",
             "selState.setRange(1, 2, 10); assert.equal(ctrl._stopAt, null);",
-            "selState.setRange(8, 10, 10); selState.setLoop(false); ctrl.playSelection();",
+            "selState.setRange(8, 10, 10); selState.setLoop(false); audio.paused = true; ctrl.togglePlayPause();",
             "audio.paused = true; listeners.ended(); assert.equal(ctrl._stopAt, null);",
-            "selState.setLoop(true); audio.duration = 7; ctrl.playSelection();",
+            "selState.setLoop(true); audio.duration = 7; audio.paused = true; ctrl.togglePlayPause();",
             "audio.paused = true; listeners.ended(); assert.equal(ctrl._stopAt, null);",
+            "// _startLoop() ignores stale pre-seek currentTime while audio.seeking is true",
+            "const rafQueue = [];",
+            "globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };",
+            "globalThis.cancelAnimationFrame = () => {};",
+            "const seekAudio = { paused: false, seeking: true, duration: 10, currentTime: 5,",
+            "  addEventListener() {}, play() { this.paused = false; return Promise.resolve(); },",
+            "  pause() { this.paused = true; } };",
+            "const seekSel = new SelectionState(); seekSel.setRange(2, 5, 10);",
+            "const seekCtrl = new PlaybackController(seekAudio, tl, seekSel, () => {});",
+            "seekCtrl._stopAt = 5; seekCtrl._startLoop();",
+            "rafQueue.shift()(); assert.equal(seekAudio.paused, false); assert.equal(seekCtrl._stopAt, 5);",
+            "seekAudio.seeking = false; rafQueue.shift()();",
+            "assert.equal(seekAudio.paused, true); assert.equal(seekCtrl._stopAt, null);",
             "// IpaRequestGuard dedup & stale rejection",
             "const guard = new IpaRequestGuard();",
             "const firstReq = guard.begin('s1:g2p'); assert.ok(firstReq);",
