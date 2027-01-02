@@ -66,8 +66,10 @@ def test_timeline_static_assets_and_panel_markup() -> None:
         css = client.get("/static/styles.css")
         assert css.status_code == 200 and len(css.text) > 50
         for module in (
+            "annotations.js",
             "api.js",
             "app.js",
+            "editor.js",
             "ipa_panel.js",
             "player.js",
             "recorder.js",
@@ -79,6 +81,7 @@ def test_timeline_static_assets_and_panel_markup() -> None:
         ):
             res = client.get(f"/static/js/{module}")
             assert res.status_code == 200 and len(res.text) > 50
+        assert 'id="reset-edits-btn"' in html and 'id="edit-count-readout"' in html
         assert 'aria-label="Zoom out"' in html and 'aria-label="Zoom in"' in html
         assert (
             'id="toggle-waveform-btn"' in html
@@ -100,7 +103,7 @@ def test_static_js_state_helpers() -> None:
     js_dir = Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js"
     urls = {
         k: json.dumps((js_dir / f"{k}.js").as_uri())
-        for k in ("timeline", "player", "selection", "ipa_panel", "api", "recorder")
+        for k in ("annotations", "timeline", "player", "selection", "ipa_panel", "api", "recorder")
     }
     script = "\n".join(
         [
@@ -111,6 +114,7 @@ def test_static_js_state_helpers() -> None:
             f"import {{ IpaRequestGuard }} from {urls['ipa_panel']};",
             f"import {{ fetchModels }} from {urls['api']};",
             f"import {{ formatClock }} from {urls['recorder']};",
+            f"import {{ AnnotationStore, findTokenAtTime }} from {urls['annotations']};",
             "// TimelineState & tick helpers",
             "assert.equal(formatTick(2, 1), '2s');",
             "assert.equal(formatTick(59.9999, 1), '1:00');",
@@ -167,6 +171,25 @@ def test_static_js_state_helpers() -> None:
             "await assert.rejects(() => fetchModels(), /bad field/);",
             "globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => null });",
             "await assert.rejects(() => fetchModels(), /HTTP 500/);",
+            "// AnnotationStore edit, revert, cross-panel overlap, and reset",
+            "const store = new AnnotationStore();",
+            "store.setWords([{ id: 0, words: [{ word: 'hello', start: 0, end: 0.5 }, { word: 'world', start: 0.5, end: 1.0 }] }]);",
+            "store.setIpa([{ text: 'hello', ipa: 'həloʊ', start: 0.0, end: 0.5 }, { text: 'world', ipa: 'wɝld', start: 0.5, end: 1.0 }]);",
+            "assert.equal(findTokenAtTime(store.getAnnotatedWords(), 0.25), 0);",
+            "assert.equal(findTokenAtTime(store.getAnnotatedWords(), 2.0), -1);",
+            "assert.equal(store.editWord(0, 'hallo'), true);",
+            "assert.equal(store.modifiedCount(), 1);",
+            "assert.equal(store.getAnnotatedIpa()[0].linkedModified, true);",
+            "assert.equal(store.getAnnotatedIpa()[1].linkedModified, false);",
+            "assert.equal(store.getTranscriptText(), 'hallo world');",
+            "assert.equal(store.getErrorSpans().length, 1);",
+            "assert.equal(store.editWord(0, 'hello'), true);",
+            "assert.equal(store.modifiedCount(), 0);",
+            "assert.equal(store.getAnnotatedIpa()[0].linkedModified, false);",
+            "store.editIpa(1, 'wɜld'); assert.equal(store.getAnnotatedWords()[1].linkedModified, true);",
+            "store.clearIpaEdits(); assert.equal(store.modifiedCount(), 0);",
+            "store.editWord(0, 'hi'); store.resetEdits(); assert.equal(store.modifiedCount(), 0);",
+            "store.editWord(0, 'hi'); store.reset(); assert.equal(store.getAnnotatedWords().length, 0);",
         ]
     )
     res = subprocess.run(  # noqa: S603 -- fixed local node test invocation

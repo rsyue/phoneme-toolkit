@@ -1,9 +1,25 @@
 import { sizeCanvas } from "./timeline.js";
 
-export function renderWaveform(canvas, peaks, timeline, bucketDurationS = 0) {
+function timeOverlapsAny(start, end, ranges) {
+  for (const r of ranges) {
+    if (start < r.end && r.start < end) return true;
+  }
+  return false;
+}
+
+export function renderWaveform(canvas, peaks, timeline, bucketDurationS = 0, modifiedRanges = []) {
   const { ctx, width, height } = sizeCanvas(canvas, 112);
   ctx.fillStyle = "#11151d";
   ctx.fillRect(0, 0, width, height);
+
+  if (modifiedRanges.length && timeline.duration > 0) {
+    ctx.fillStyle = "rgba(229, 72, 77, 0.22)";
+    for (const r of modifiedRanges) {
+      const x0 = Math.max(0, timeline.timeToX(r.start));
+      const x1 = Math.min(width, timeline.timeToX(r.end));
+      if (x1 > x0) ctx.fillRect(x0, 0, x1 - x0, height);
+    }
+  }
 
   const mid = height / 2;
   ctx.strokeStyle = "#252c3a";
@@ -23,12 +39,15 @@ export function renderWaveform(canvas, peaks, timeline, bucketDurationS = 0) {
   const endIdx = Math.min(peaks.length, Math.ceil(endTime / bucketSec));
   const bucketWidth = bucketSec * timeline.pxPerSec;
 
-  ctx.fillStyle = "#4f8cff";
   if (bucketWidth >= 1.5) {
     const barW = Math.max(1, bucketWidth - 0.5);
     for (let i = startIdx; i < endIdx; i++) {
-      const x = timeline.timeToX(i * bucketSec);
+      const bStart = i * bucketSec;
+      const x = timeline.timeToX(bStart);
       const amp = Math.max(1, peaks[i] * maxAmp);
+      ctx.fillStyle = timeOverlapsAny(bStart, bStart + bucketSec, modifiedRanges)
+        ? "#ff5c6c"
+        : "#4f8cff";
       ctx.fillRect(x, mid - amp, barW, amp * 2);
     }
     return;
@@ -45,6 +64,7 @@ export function renderWaveform(canvas, peaks, timeline, bucketDurationS = 0) {
       if (peaks[i] > peak) peak = peaks[i];
     }
     const amp = Math.max(0.75, peak * maxAmp);
+    ctx.fillStyle = timeOverlapsAny(t0, t1, modifiedRanges) ? "#ff5c6c" : "#4f8cff";
     ctx.fillRect(px, mid - amp, 1, amp * 2);
   }
 }
