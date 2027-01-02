@@ -4,6 +4,8 @@
 
 # Phoneme Toolkit
 
+[![PyPI version](https://img.shields.io/pypi/v/phoneme-toolkit.svg)](https://pypi.org/project/phoneme-toolkit/)
+[![PyPI status](https://img.shields.io/pypi/status/phoneme-toolkit.svg)](https://pypi.org/project/phoneme-toolkit/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/rsyue/phoneme-toolkit/blob/main/LICENSE)
 
 Whisper speech-to-text toolkit with pluggable backends (`faster-whisper` by default, optional `openai-whisper`), word-level timestamps, waveform extraction, and IPA alignment.
