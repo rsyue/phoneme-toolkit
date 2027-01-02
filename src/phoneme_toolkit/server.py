@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from phoneme_toolkit import acoustic_ipa
+from phoneme_toolkit import __version__, acoustic_ipa
 from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, AcousticUnavailableError
 from phoneme_toolkit.backends import (
     BackendUnavailableError,
@@ -44,13 +44,18 @@ from phoneme_toolkit.schemas import (
     AlignmentMode,
     BackendName,
     DatasetExportRequest,
+    ExtraOption,
     HardwareSummary,
+    InstallRequest,
+    InstallResponse,
     IpaMode,
     IpaRequest,
     IpaResponse,
     ModelsResponse,
+    SettingsResponse,
     TranscribeResponse,
     TranscriptionConfig,
+    UpdateCheckResponse,
     WhisperModelSize,
 )
 from phoneme_toolkit.sessions import (
@@ -62,11 +67,13 @@ from phoneme_toolkit.sessions import (
     stream_upload_to_store,
     validate_positive_int,
 )
+from phoneme_toolkit.updater import EXTRAS_CATALOG, check_for_updates, install_packages
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_MAX_IPA_BYTES = 2 * 1024 * 1024
 DEFAULT_MAX_EXPORT_BYTES = 4 * 1024 * 1024
+DEFAULT_MAX_SETTINGS_BYTES = 16 * 1024
 DEFAULT_MAX_CACHED_MODELS = 2
 DEFAULT_MAX_CONCURRENT_JOBS = 2
 DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "[::1]", "testserver")
@@ -156,6 +163,7 @@ class _SecurityAndLimitsMiddleware:
             "/api/transcribe": max_upload_bytes + _MULTIPART_OVERHEAD_BYTES,
             "/api/ipa": max_ipa_bytes,
             "/api/export": max_export_bytes,
+            "/api/settings/install": DEFAULT_MAX_SETTINGS_BYTES,
         }
 
     async def _run_bounded(
@@ -468,6 +476,72 @@ def _register_routes(
         return await run_in_threadpool(_resolve_export, payload, store, job_semaphore)
 
 
+def _register_settings_routes(app: FastAPI) -> None:
+    @app.get("/api/settings", response_model=SettingsResponse)
+    async def get_settings() -> SettingsResponse:
+        hw = get_hardware_info()
+        extras = [
+            ExtraOption(
+                id=spec.extra_id,
+                label=spec.label,
+                description=spec.description,
+                download_size=spec.download_size,
+                installed=spec.is_available(),
+            )
+            for spec in EXTRAS_CATALOG
+        ]
+        return SettingsResponse(
+            version=__version__,
+            hardware=HardwareSummary(
+                platform_label=hw.platform_label,
+                torch_device=hw.torch_device,
+                ctranslate2_device=hw.ctranslate2_device,
+                accelerator_name=hw.accelerator_name,
+                is_apple_silicon=hw.is_apple_silicon,
+                is_rocm=hw.is_rocm,
+                startup_message=hw.startup_message,
+            ),
+            extras=extras,
+        )
+
+    @app.get("/api/settings/check-updates", response_model=UpdateCheckResponse)
+    async def check_updates() -> UpdateCheckResponse:
+        try:
+            result = await run_in_threadpool(check_for_updates, __version__)
+        except RuntimeError as err:
+            raise HTTPException(status_code=502, detail=str(err)) from err
+        return UpdateCheckResponse(
+            current_version=result.current_version,
+            latest_version=result.latest_version,
+            update_available=result.update_available,
+            release_url=result.release_url,
+        )
+
+    @app.post("/api/settings/install", response_model=InstallResponse)
+    async def install_settings(payload: InstallRequest, request: Request) -> InstallResponse:
+        client_host = (request.client.host if request.client else "").lower()
+        if client_host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+            raise HTTPException(
+                status_code=403, detail="Package installation is allowed only from loopback."
+            )
+        if not payload.upgrade and not payload.extras:
+            raise HTTPException(
+                status_code=400, detail="Select an update or at least one extra to install."
+            )
+        try:
+            result = await run_in_threadpool(
+                install_packages, upgrade=payload.upgrade, extras=payload.extras
+            )
+        except (ValueError, RuntimeError) as err:
+            raise HTTPException(status_code=400, detail=str(err)) from err
+        return InstallResponse(
+            ok=result.ok,
+            message=result.message,
+            output=result.output,
+            restart_required=result.restart_required,
+        )
+
+
 def create_app(
     transcriber_factory: TranscriberFactory | None = None,
     acoustic_recognizer: AcousticRecognizerLike | None = None,
@@ -540,4 +614,5 @@ def create_app(
         check_backend_availability=transcriber_factory is None,
         job_semaphore=job_semaphore,
     )
+    _register_settings_routes(app)
     return app
