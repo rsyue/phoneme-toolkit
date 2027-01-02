@@ -71,11 +71,11 @@ export class TimelineState {
     return Math.max(0, Math.min(this.duration, t));
   }
 
-  setDuration(duration, viewportWidth = this.viewportWidth) {
+  setDuration(duration, viewportWidth = this.viewportWidth, notify = true) {
     this.duration = Math.max(0, duration);
     this.viewportWidth = Math.max(1, viewportWidth);
     this.fitToWidth(this.viewportWidth, false);
-    this._emit();
+    if (notify) this._emit();
   }
 
   setViewportWidth(width) {

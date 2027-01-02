@@ -2,39 +2,45 @@
 
 const EPS = 1e-6;
 
-/** Check whether two half-open time spans `[aStart, aEnd)` and `[bStart, bEnd)` overlap. */
+/** Check whether two non-empty half-open time spans `[aStart, aEnd)` and `[bStart, bEnd)` overlap. */
 export function spansOverlap(aStart, aEnd, bStart, bEnd) {
+  if (![aStart, aEnd, bStart, bEnd].every(Number.isFinite) || aEnd <= aStart || bEnd <= bStart) {
+    return false;
+  }
   return aStart < bEnd - EPS && bStart < aEnd - EPS;
 }
 
 /** Return the index of the token containing `timeSec`, or `-1` if none matches. */
 export function findTokenAtTime(tokens, timeSec) {
-  if (!Number.isFinite(timeSec) || !tokens?.length) return -1;
+  if (!Number.isFinite(timeSec) || timeSec < 0 || !tokens?.length) return -1;
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
+    if (!tok || !Number.isFinite(tok.start) || !Number.isFinite(tok.end)) continue;
     if (timeSec >= tok.start && timeSec < tok.end) return i;
   }
   return -1;
 }
 
 function makeWordEntry(rawWord, segmentId) {
+  const original = String(rawWord.word ?? "");
   return {
     segmentId,
     start: rawWord.start,
     end: rawWord.end,
-    original: rawWord.word,
-    edited: rawWord.word,
+    original,
+    edited: original,
     isModified: false,
   };
 }
 
 function makeIpaEntry(token) {
+  const original = String(token.ipa ?? "");
   return {
-    text: token.text,
+    text: String(token.text ?? ""),
     start: token.start,
     end: token.end,
-    original: token.ipa,
-    edited: token.ipa,
+    original,
+    edited: original,
     isModified: false,
   };
 }
@@ -76,11 +82,12 @@ export class AnnotationStore {
     this._emit();
   }
 
-  /** Remove all IPA entries and edits (for example when switching IPA mode or hiding the panel). */
-  clearIpaEdits() {
-    if (!this._ipa.length) return;
+  /** Remove all IPA entries and edits; returns true when entries were cleared. */
+  clearIpa() {
+    if (!this._ipa.length) return false;
     this._ipa = [];
     this._emit();
+    return true;
   }
 
   /** Revert every word and IPA edit back to its original transcription. */
@@ -110,13 +117,12 @@ export class AnnotationStore {
     this._emit();
   }
 
-  /** Update a word span's text; reverts `isModified` when restored to the original text. */
-  editWord(index, value) {
-    const entry = this._words[index];
-    if (!entry) return false;
-    const next = String(value);
-    const modified = next.trim() !== entry.original.trim();
-    const nextVal = modified ? next : entry.original;
+  _editEntry(list, index, value) {
+    if (!Number.isInteger(index) || index < 0 || index >= list.length) return false;
+    if (typeof value !== "string") return false;
+    const entry = list[index];
+    const modified = value.trim() !== entry.original.trim();
+    const nextVal = modified ? value : entry.original;
     if (entry.edited === nextVal && entry.isModified === modified) return false;
     entry.edited = nextVal;
     entry.isModified = modified;
@@ -124,18 +130,14 @@ export class AnnotationStore {
     return true;
   }
 
-  /** Update an IPA span's text; reverts `isModified` when restored to the original IPA. */
+  /** Update a word span's text (reverting when restored); returns true if the entry changed. */
+  editWord(index, value) {
+    return this._editEntry(this._words, index, value);
+  }
+
+  /** Update an IPA span's text (reverting when restored); returns true if the entry changed. */
   editIpa(index, value) {
-    const entry = this._ipa[index];
-    if (!entry) return false;
-    const next = String(value);
-    const modified = next.trim() !== entry.original.trim();
-    const nextVal = modified ? next : entry.original;
-    if (entry.edited === nextVal && entry.isModified === modified) return false;
-    entry.edited = nextVal;
-    entry.isModified = modified;
-    this._emit();
-    return true;
+    return this._editEntry(this._ipa, index, value);
   }
 
   /** Count total modified word and IPA spans. */
