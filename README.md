@@ -4,7 +4,7 @@
 
 # Phoneme Toolkit
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/rsyue/phoneme-toolkit/blob/main/LICENSE)
 
 Whisper speech-to-text toolkit with pluggable backends (`faster-whisper` by default, optional `openai-whisper`), word-level timestamps, waveform extraction, and IPA alignment.
 
@@ -20,7 +20,7 @@ With timestamps aligned to both word-level and phoneme-level transcriptions, bet
 
 As language evolves or domain-specific requirements become apparent, splitting ideogram-based script morphemes and handling dialectal differences becomes more important.
 
-This `0.1.1` release ships as a local diagnostic studio and CLI for inspecting word- and phoneme-level alignments; see the [Roadmap](#roadmap) below for planned annotation and retraining workflows.
+This `0.1.1` release ships as a local diagnostic studio and CLI for inspecting word- and phoneme-level alignments; see the [Roadmap](#roadmap) below for planned retraining workflows.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/ui-overview.png" alt="phoneme-toolkit studio showing waveform, word transcript, and aligned IPA panels" height="240" />
@@ -38,7 +38,7 @@ uv run phoneme-toolkit
 
 This starts a local web server at `http://127.0.0.1:8000` and opens your browser. Pass `--host`, `--port`, or `--no-browser` to customize the server (or run `uv run phoneme-toolkit serve --help`). Once published on PyPI, you can also install with `pip install phoneme-toolkit` and run `phoneme-toolkit`.
 
-1. **Record audio or add an audio file.** Choose **Backend**, **Model**, **Align**, and **Language** in the top bar. Then drag an audio file onto the upload zone, click **Browse Audio**, or click **Record** (and **Stop** when finished) to capture microphone audio. To try it right away, drag [`examples/sample.wav`](examples/sample.wav) onto the upload zone (or pick it via **Browse Audio**). Batch transcription starts automatically once the file loads or recording stops.
+1. **Record audio or add an audio file.** Choose **Backend**, **Model**, **Align**, and **Language** in the top bar. Then drag an audio file onto the upload zone, click **Browse Audio**, or click **Record** (and **Stop** when finished) to capture microphone audio. To try it right away, drag [`examples/sample.wav`](https://github.com/rsyue/phoneme-toolkit/blob/main/examples/sample.wav) onto the upload zone (or pick it via **Browse Audio**). Batch transcription starts automatically once the file loads or recording stops.
 
    <p><img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/quickstart-input.png" alt="Top bar controls and audio upload or microphone recording zone" width="640" /></p>
 
@@ -116,4 +116,4 @@ Available tasks in `scripts/tasks.py`: `format`, `lint`, `typecheck`, `js-check`
 
 Created in 2026 by Richard Samuel Yue
 
-Released under the [MIT License](LICENSE). Bundled [`examples/sample.wav`](examples/sample.wav) is dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) (sourced from [Wikimedia Commons](https://commons.wikimedia.org/)).
+Released under the [MIT License](https://github.com/rsyue/phoneme-toolkit/blob/main/LICENSE). Bundled [`examples/sample.wav`](https://github.com/rsyue/phoneme-toolkit/blob/main/examples/sample.wav) is dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) (sourced from [Wikimedia Commons](https://commons.wikimedia.org/)).
