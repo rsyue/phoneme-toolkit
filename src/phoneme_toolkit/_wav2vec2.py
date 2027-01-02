@@ -143,11 +143,19 @@ class Wav2Vec2ModelLoader:
                     model = model.to(device)
                 except (RuntimeError, NotImplementedError) as err:
                     logger.warning(
-                        "Failed to place %s on %s (%s); falling back to cpu.",
+                        "Failed to place %s on %s (%r); falling back to cpu.",
                         self.model_id,
                         device,
                         err,
                     )
+                    try:
+                        model = model.to("cpu")
+                    except (RuntimeError, NotImplementedError) as rollback_err:
+                        logger.warning(
+                            "Failed to roll back %s to cpu (%r).",
+                            self.model_id,
+                            rollback_err,
+                        )
                     device = "cpu"
             raw_vocab = processor.tokenizer.get_vocab()
             vocab = {
@@ -167,44 +175,60 @@ class Wav2Vec2ModelLoader:
             self._loaded = loaded
             return loaded
 
-    def _forward_logits(
-        self, loaded: LoadedWav2Vec2, samples: npt.NDArray[np.float32], sample_rate: int
-    ) -> tuple[Any, LoadedWav2Vec2]:  # noqa: ANN401 -- optional torch tensor
-        inputs = loaded.processor(samples, sampling_rate=sample_rate, return_tensors="pt")
-        values = inputs.input_values
-        if loaded.device != "cpu":
-            try:
-                with loaded.torch.no_grad():
-                    return loaded.model(values.to(loaded.device)).logits[0], loaded
-            except (RuntimeError, NotImplementedError) as err:
-                logger.warning(
-                    "Inference on %s failed for %s (%s); falling back to cpu.",
-                    loaded.device,
-                    self.model_id,
-                    err,
-                )
-                loaded.model.to("cpu")
-                loaded = replace(loaded, device="cpu")
-                self._loaded = loaded
-        with loaded.torch.no_grad():
-            return loaded.model(values).logits[0], loaded
+    def _run_with_fallback[T](
+        self,
+        samples: npt.NDArray[np.float32],
+        sample_rate: int,
+        postprocess: Callable[[LoadedWav2Vec2, Any], T],
+    ) -> tuple[T, LoadedWav2Vec2]:
+        """Run forward pass and postprocessing under `_infer_lock`, falling back to CPU on error.
+
+        The returned `LoadedWav2Vec2` reflects any CPU fallback performed during execution.
+        """
+        with self._infer_lock:
+            loaded = self.load()
+            inputs = loaded.processor(samples, sampling_rate=sample_rate, return_tensors="pt")
+            values = inputs.input_values
+            if loaded.device != "cpu":
+                try:
+                    with loaded.torch.no_grad():
+                        logits = loaded.model(values.to(loaded.device)).logits[0]
+                        return postprocess(loaded, logits), loaded
+                except (RuntimeError, NotImplementedError) as err:
+                    logger.warning(
+                        "Inference on %s failed for %s (%r); falling back to cpu.",
+                        loaded.device,
+                        self.model_id,
+                        err,
+                    )
+                    cpu_model = loaded.model.to("cpu")
+                    loaded = replace(loaded, model=cpu_model, device="cpu")
+                    self._loaded = loaded
+            with loaded.torch.no_grad():
+                logits = loaded.model(values).logits[0]
+                return postprocess(loaded, logits), loaded
 
     def predict_ids(self, samples: npt.NDArray[np.float32], sample_rate: int) -> list[int]:
         """Run greedy argmax CTC decoding on mono `samples` under the inference lock."""
-        self.load()
-        with self._infer_lock:
-            loaded = self._loaded if self._loaded is not None else self.load()
-            logits, active = self._forward_logits(loaded, samples, sample_rate)
-            result: list[int] = active.torch.argmax(logits, dim=-1).cpu().tolist()
-            return result
+        result, _active = self._run_with_fallback(
+            samples,
+            sample_rate,
+            lambda loaded, logits: [
+                int(x) for x in loaded.torch.argmax(logits, dim=-1).cpu().tolist()
+            ],
+        )
+        return result
 
     def predict_log_probs(
         self, samples: npt.NDArray[np.float32], sample_rate: int
     ) -> tuple[npt.NDArray[np.float64], LoadedWav2Vec2]:
         """Compute frame-level log-softmax emissions under the inference lock."""
-        self.load()
-        with self._infer_lock:
-            loaded = self._loaded if self._loaded is not None else self.load()
-            logits, active = self._forward_logits(loaded, samples, sample_rate)
-            log_probs = active.torch.log_softmax(logits, dim=-1).cpu().numpy()
-        return np.asarray(log_probs, dtype=np.float64), active
+        log_probs, active = self._run_with_fallback(
+            samples,
+            sample_rate,
+            lambda loaded, logits: np.asarray(
+                loaded.torch.log_softmax(logits, dim=-1).cpu().numpy(),
+                dtype=np.float64,
+            ),
+        )
+        return log_probs, active

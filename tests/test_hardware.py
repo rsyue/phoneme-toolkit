@@ -6,6 +6,7 @@ import json
 import logging
 import platform
 import sys
+import threading
 import types
 import wave
 from pathlib import Path
@@ -182,7 +183,12 @@ def test_models_endpoint_and_cli_stderr_purity(
     cli_mod.main(["transcribe", str(wav_path), "--model", "tiny", "--device", "cpu"])
     cpu_out = capsys.readouterr()
     assert json.loads(cpu_out.out)["text"] == "ok"
-    assert hw_mod.get_hardware_info().startup_message not in cpu_out.err
+    assert cpu_out.err == ""
+
+    cli_mod.main(["transcribe", str(wav_path), "--model", "tiny", "--device", "mps"])
+    mps_out = capsys.readouterr()
+    assert json.loads(mps_out.out)["text"] == "ok"
+    assert hw_mod.get_hardware_info().startup_message not in mps_out.err
 
     with TestClient(create_app(transcriber_factory=lambda _cfg: object())) as client:  # type: ignore[arg-type,return-value]  # /api/models does not invoke transcriber
         body = client.get("/api/models").json()
@@ -194,7 +200,6 @@ class _FakeTensor:
     def __init__(self, data: np.ndarray[Any, Any], device: str = "cpu") -> None:
         self.data = data
         self.device = device
-        self.logits = [self]
 
     def to(self, device: str) -> "_FakeTensor":
         return _FakeTensor(self.data, device=device)
@@ -224,19 +229,33 @@ class _FakeTorch:
 
     @staticmethod
     def argmax(tensor: _FakeTensor, dim: int = -1) -> _FakeTensor:
-        return _FakeTensor(np.argmax(tensor.data, axis=dim))
+        return _FakeTensor(np.argmax(tensor.data, axis=dim), device=tensor.device)
 
     @staticmethod
     def log_softmax(tensor: _FakeTensor, dim: int = -1) -> _FakeTensor:
-        return _FakeTensor(tensor.data)
+        shifted = tensor.data - np.max(tensor.data, axis=dim, keepdims=True)
+        return _FakeTensor(
+            shifted - np.log(np.sum(np.exp(shifted), axis=dim, keepdims=True)),
+            device=tensor.device,
+        )
 
 
 class _FakeModel:
-    def __init__(self, *, fail_to_mps: bool = False, fail_infer_mps: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        fail_to_mps: bool = False,
+        fail_infer_exc: BaseException | None = None,
+        entered_event: threading.Event | None = None,
+        release_event: threading.Event | None = None,
+    ) -> None:
         self.device = "cpu"
         self.moves: list[str] = []
+        self.mps_calls = 0
         self._fail_to_mps = fail_to_mps
-        self._fail_infer_mps = fail_infer_mps
+        self._fail_infer_exc = fail_infer_exc
+        self._entered_event = entered_event
+        self._release_event = release_event
 
     def eval(self) -> "_FakeModel":
         return self
@@ -249,10 +268,19 @@ class _FakeModel:
         return self
 
     def __call__(self, values: _FakeTensor) -> types.SimpleNamespace:
-        if values.device == "mps" and self._fail_infer_mps:
-            raise RuntimeError("MPS op unsupported")
+        assert values.device == self.device
+        if values.device == "mps":
+            self.mps_calls += 1
+            if self._entered_event is not None:
+                self._entered_event.set()
+            if self._release_event is not None:
+                self._release_event.wait(timeout=5.0)
+            if self._fail_infer_exc is not None:
+                raise self._fail_infer_exc
         return types.SimpleNamespace(
-            logits=[_FakeTensor(np.array([[0.1, 0.9], [0.8, 0.2]], dtype=np.float64))]
+            logits=[
+                _FakeTensor(np.array([[0.1, 0.9], [0.8, 0.2]], dtype=np.float64), values.device)
+            ]
         )
 
 
@@ -282,27 +310,71 @@ def _patch_w2v_imports(monkeypatch: pytest.MonkeyPatch, model: _FakeModel) -> No
     )
 
 
-def test_wav2vec2_loader_gpu_placement_and_cpu_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(w2v_mod, "resolve_torch_device", lambda _req: "mps")
-    _patch_w2v_imports(monkeypatch, _FakeModel(fail_to_mps=True))
-    loader_place_fail = w2v_mod.Wav2Vec2ModelLoader(
+def _new_fake_loader() -> w2v_mod.Wav2Vec2ModelLoader:
+    return w2v_mod.Wav2Vec2ModelLoader(
         "fake/model",
         is_available=lambda: True,
         unavailable_error=RuntimeError,
         install_hint="install",
     )
-    assert loader_place_fail.load().device == "cpu"
 
-    _patch_w2v_imports(monkeypatch, _FakeModel(fail_infer_mps=True))
-    loader = w2v_mod.Wav2Vec2ModelLoader(
-        "fake/model",
-        is_available=lambda: True,
-        unavailable_error=RuntimeError,
-        install_hint="install",
-    )
-    assert loader.load().device == "mps"
-    log_probs, active = loader.predict_log_probs(np.zeros(160, dtype=np.float32), 16000)
-    assert log_probs.shape == (2, 2)
-    assert active.device == "cpu"
+
+def test_wav2vec2_placement_failure_rolls_back_to_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(w2v_mod, "resolve_torch_device", lambda _req: "mps")
+    model = _FakeModel(fail_to_mps=True)
+    _patch_w2v_imports(monkeypatch, model)
+    loader = _new_fake_loader()
     assert loader.load().device == "cpu"
-    assert loader.predict_ids(np.zeros(160, dtype=np.float32), 16000) == [1, 0]
+    assert model.device == "cpu"
+    assert model.moves == ["mps", "cpu"]
+
+
+def test_wav2vec2_runtime_fallback_and_concurrency(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(w2v_mod, "resolve_torch_device", lambda _req: "mps")
+    entered = threading.Event()
+    release = threading.Event()
+    model = _FakeModel(
+        fail_infer_exc=RuntimeError("MPS op unsupported"),
+        entered_event=entered,
+        release_event=release,
+    )
+    _patch_w2v_imports(monkeypatch, model)
+    loader = _new_fake_loader()
+    assert loader.load().device == "mps"
+
+    results: dict[str, tuple[np.ndarray[Any, Any], w2v_mod.LoadedWav2Vec2]] = {}
+    errors: list[BaseException] = []
+    samples = np.zeros(160, dtype=np.float32)
+
+    def _run(key: str) -> None:
+        try:
+            results[key] = loader.predict_log_probs(samples, 16000)
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_run, args=("t1",))
+    t2 = threading.Thread(target=_run, args=("t2",))
+    t1.start()
+    assert entered.wait(timeout=5.0)
+    t2.start()
+    release.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert not errors
+    assert model.mps_calls == 1
+    assert model.device == "cpu"
+    assert model.moves == ["mps", "cpu"]
+    for key in ("t1", "t2"):
+        log_probs, active = results[key]
+        assert log_probs.shape == (2, 2)
+        assert log_probs.dtype == np.float64
+        assert np.allclose(np.exp(log_probs).sum(axis=-1), 1.0)
+        assert active.device == "cpu"
+
+    ids_model = _FakeModel(fail_infer_exc=NotImplementedError("op missing on mps"))
+    _patch_w2v_imports(monkeypatch, ids_model)
+    ids_loader = _new_fake_loader()
+    assert ids_loader.predict_ids(samples, 16000) == [1, 0]
+    assert ids_model.device == "cpu"
+    assert ids_model.moves == ["mps", "cpu"]
