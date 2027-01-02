@@ -52,6 +52,7 @@ let currentModelSize = "base";
 let loadedIpaMode = null;
 let currentTranscriptText = "";
 const SCROLL_SYNC_EPSILON_PX = 1;
+const DOWNLOAD_REVOKE_DELAY_MS = 10000;
 let syncingScroll = false;
 let isBusy = false;
 
@@ -301,23 +302,28 @@ async function handleExportTsv() {
     language: currentLanguage,
     backend: currentBackend,
     model_size: currentModelSize,
+    // Fall back to the selector value when exporting with the IPA panel hidden or unloaded.
     ipa_mode: loadedIpaMode ?? ($("ipa-mode-select").value || "g2p"),
   };
   exportTsvBtn.disabled = true;
+  let url = null;
   try {
     const { blob, filename } = await exportDataset(payload);
-    const url = URL.createObjectURL(blob);
+    url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
     link.download = filename;
     document.body.append(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatus(`Exported ${filename}.`);
   } catch (err) {
     setStatus(`Export failed: ${err.message}`, true);
   } finally {
+    if (url !== null) {
+      const toRevoke = url;
+      setTimeout(() => URL.revokeObjectURL(toRevoke), DOWNLOAD_REVOKE_DELAY_MS);
+    }
     syncExportControl();
   }
 }

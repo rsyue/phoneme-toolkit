@@ -6,14 +6,12 @@ import logging
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
-import numpy as np
-import numpy.typing as npt
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -22,9 +20,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from phoneme_toolkit import acoustic_ipa
-from phoneme_toolkit._wav2vec2 import WAV2VEC2_SR
 from phoneme_toolkit.acoustic_ipa import AcousticPhonemeRecognizer, AcousticUnavailableError
-from phoneme_toolkit.audio import decode_mono_audio
 from phoneme_toolkit.backends import (
     BackendUnavailableError,
     ForcedAlignerLike,
@@ -34,7 +30,7 @@ from phoneme_toolkit.backends import (
     create_transcriber,
     is_backend_available,
 )
-from phoneme_toolkit.export import ExportLimitError, iter_tsv_rows, validate_export_sample_budget
+from phoneme_toolkit.export import ExportLimitError, iter_tsv_rows, prepare_export_audio
 from phoneme_toolkit.forced_align import (
     FORCED_ALIGN_INSTALL_HINT,
     ForcedAlignUnavailableError,
@@ -224,14 +220,24 @@ def _run_session_job[T](
     *,
     label: str,
     unavailable_errors: tuple[type[Exception], ...] = (),
+    release_on_return: bool = True,
 ) -> tuple[AudioSession, T]:
+    """Run `work(session)` under `job_semaphore`, mapping domain errors to HTTP statuses.
+
+    Maps missing sessions to 404, busy semaphore to 503, `unavailable_errors` to 501,
+    `ExportLimitError` to 413, and `ValueError` to 400. When `release_on_return` is
+    False, the caller owns releasing `job_semaphore` after its streaming body finishes.
+    """
     session = store.get(session_id)
     if session is None or not session.path.is_file():
         raise HTTPException(status_code=404, detail="Audio session not found.")
     if not job_semaphore.acquire(blocking=False):
         raise HTTPException(status_code=503, detail="Server is busy processing another request.")
+    succeeded = False
     try:
-        return session, work(session)
+        result = work(session)
+        succeeded = True
+        return session, result
     except unavailable_errors as err:
         raise HTTPException(status_code=501, detail=str(err)) from err
     except ExportLimitError as err:
@@ -243,7 +249,8 @@ def _run_session_job[T](
         logger.warning("%s failed for session %s: %s", label, session.session_id, err)
         raise HTTPException(status_code=400, detail="Could not decode audio file.") from err
     finally:
-        job_semaphore.release()
+        if release_on_return or not succeeded:
+            job_semaphore.release()
 
 
 def _resolve_ipa(
@@ -348,22 +355,25 @@ def _resolve_export(
     store: AudioSessionStore,
     job_semaphore: threading.Semaphore,
 ) -> StreamingResponse:
-    def _prepare(session: AudioSession) -> tuple[npt.NDArray[np.float32], int]:
-        samples, sample_rate = decode_mono_audio(session.path, target_sample_rate=WAV2VEC2_SR)
-        validate_export_sample_budget(int(samples.size), sample_rate, payload.segments)
-        return samples, sample_rate
-
     session, (samples, sample_rate) = _run_session_job(
         payload.session_id,
         store,
         job_semaphore,
-        _prepare,
+        lambda s: prepare_export_audio(s.path, payload),
         label="Export",
+        release_on_return=False,
     )
+
+    def _guarded_stream() -> Iterator[str]:
+        try:
+            yield from iter_tsv_rows(samples, sample_rate, session.filename, payload)
+        finally:
+            job_semaphore.release()
+
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(session.filename).stem).strip("._") or "session"
     headers = {"Content-Disposition": f'attachment; filename="{stem}_dataset.tsv"'}
     return StreamingResponse(
-        iter_tsv_rows(samples, sample_rate, session.filename, payload),
+        _guarded_stream(),
         media_type="text/tab-separated-values; charset=utf-8",
         headers=headers,
     )
