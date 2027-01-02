@@ -37,9 +37,9 @@ acoustic = ["torch>=2.2", "transformers>=4.44"]
 openai-whisper = ["openai-whisper>=20240930"]
 
 [project.urls]
-Homepage = "https://github.com/rsyue/phoneme-toolkit"
+Homepage = "https://rsyue.github.io/phoneme-toolkit/"
 Repository = "https://github.com/rsyue/phoneme-toolkit"
-Documentation = "https://github.com/rsyue/phoneme-toolkit#readme"
+Documentation = "https://rsyue.github.io/phoneme-toolkit/"
 Changelog = "https://github.com/rsyue/phoneme-toolkit/blob/main/CHANGELOG.md"
 Issues = "https://github.com/rsyue/phoneme-toolkit/issues"
 

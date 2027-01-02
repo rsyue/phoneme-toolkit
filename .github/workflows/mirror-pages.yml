@@ -1,0 +1,55 @@
+name: mirror-pages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: source
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "source/uv.lock"
+      - name: Build HTML mirror
+        working-directory: source
+        run: |
+          uv sync --locked
+          uv run python scripts/build_pages_mirror.py --output dist/pages/index.html
+      - name: Require PAGES_SYNC_TOKEN
+        env:
+          PAGES_SYNC_TOKEN: ${{ secrets.PAGES_SYNC_TOKEN }}
+        run: |
+          if [ -z "$PAGES_SYNC_TOKEN" ]; then
+            echo "Error: PAGES_SYNC_TOKEN secret is required to push to rsyue/rsyue.github.io."
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: rsyue/rsyue.github.io
+          path: pages-repo
+          token: ${{ secrets.PAGES_SYNC_TOKEN }}
+      - name: Sync mirrored page
+        run: |
+          mkdir -p pages-repo/phoneme-toolkit
+          cp source/dist/pages/index.html pages-repo/phoneme-toolkit/index.html
+          cd pages-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- phoneme-toolkit/index.html && [ -z "$(git ls-files --others --exclude-standard phoneme-toolkit/index.html)" ]; then
+            echo "Mirrored page is already up to date."
+            exit 0
+          fi
+          git add phoneme-toolkit/index.html
+          git commit -m "Sync phoneme-toolkit README mirror"
+          git push
