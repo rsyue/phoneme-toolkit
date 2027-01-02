@@ -2,6 +2,7 @@
 
 import base64
 import io
+import os
 import shutil
 import subprocess
 import sys
@@ -136,7 +137,7 @@ def test_linux_installer_and_self_extracting_bundle(tmp_path: Path) -> None:
     )
     assert syntax.returncode == 0, syntax.stderr
 
-    marker = "__ARCHIVE_BELOW__\n"
+    marker = "\n__ARCHIVE_BELOW__\n"
     encoded = content.split(marker, 1)[1]
     archive_bytes = base64.b64decode(encoded)
     extract_dir = tmp_path / "extracted"
@@ -168,6 +169,9 @@ def test_windows_installer_script_and_launchers() -> None:
         "[UninstallDelete]",
         r"{app}\.venv",
         "CurStepChanged",
+        "SuppressibleMsgBox",
+        "GetCustomSetupExitCode",
+        r"{sys}\WindowsPowerShell\v1.0\powershell.exe",
         "mbError",
         "IsSetupSucceeded",
     ):
@@ -175,7 +179,8 @@ def test_windows_installer_script_and_launchers() -> None:
 
     setup_ps1 = (WINDOWS_DIR / "setup_env.ps1").read_text(encoding="utf-8")
     assert "uv" in setup_ps1
-    assert "venv --python 3.12" in setup_ps1
+    assert "--allow-existing" in setup_ps1
+    assert "--python 3.12" in setup_ps1
     assert "pip install --python" in setup_ps1
     assert "phoneme-toolkit" in setup_ps1
 
@@ -245,7 +250,7 @@ def test_windows_powershell_scripts_syntax() -> None:
     ):
         parse_cmd = (
             "$errs = $null; "
-            f"[void][System.Management.Automation.Language.Parser]::ParseFile('{script}', [ref]$null, [ref]$errs); "
+            "[void][System.Management.Automation.Language.Parser]::ParseFile($env:TARGET_SCRIPT, [ref]$null, [ref]$errs); "
             "if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.Message }; exit 1 }"
         )
         res = subprocess.run(  # noqa: S603 -- fixed repo PowerShell syntax check
@@ -253,5 +258,6 @@ def test_windows_powershell_scripts_syntax() -> None:
             capture_output=True,
             text=True,
             check=False,
+            env={**os.environ, "TARGET_SCRIPT": str(script)},
         )
         assert res.returncode == 0, f"{script.name}: {res.stderr}"

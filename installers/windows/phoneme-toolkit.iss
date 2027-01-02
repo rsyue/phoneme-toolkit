@@ -43,11 +43,18 @@ Type: filesandordirs; Name: "{app}\.venv"
 [Code]
 var
   SetupSucceeded: Boolean;
+  SetupExitCode: Integer;
 
 function IsSetupSucceeded(): Boolean;
 begin
   Result := SetupSucceeded;
 end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := SetupExitCode;
+end;
+
 function FindUvExecutable(): String;
 var
   Candidate: String;
@@ -114,28 +121,52 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
+  PowerShellExe: String;
+  ErrMsg: String;
 begin
   if CurStep <> ssPostInstall then
     Exit;
 
   SetupSucceeded := False;
+  SetupExitCode := 1;
+  ResultCode := -1;
+  PowerShellExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
   if not Exec(
-    'powershell.exe',
+    PowerShellExe,
     ExpandConstant('-NoProfile -ExecutionPolicy Bypass -File "{app}\setup_env.ps1" -InstallDir "{app}"'),
     '',
     SW_SHOW,
     ewWaitUntilTerminated,
     ResultCode
-  ) or (ResultCode <> 0) then
+  ) then
   begin
-    MsgBox(
+    ErrMsg := 'Failed to start PowerShell to set up the Python environment: ' + SysErrorMessage(ResultCode);
+    Log(ErrMsg);
+    SuppressibleMsgBox(ErrMsg, mbError, MB_OK, IDOK);
+    Exit;
+  end;
+
+  if ResultCode <> 0 then
+  begin
+    SetupExitCode := ResultCode;
+    ErrMsg :=
       'Failed to create the Phoneme Toolkit Python environment (exit code ' + IntToStr(ResultCode) + ').' + #13#10 + #13#10 +
-      'Verify your internet connection and that uv is working, then re-run this installer.',
-      mbError,
-      MB_OK
-    );
+      'Verify your internet connection and that uv is working, then re-run this installer.';
+    Log(ErrMsg);
+    SuppressibleMsgBox(ErrMsg, mbError, MB_OK, IDOK);
     Exit;
   end;
 
   SetupSucceeded := True;
+  SetupExitCode := 0;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and (not SetupSucceeded) then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := 'Phoneme Toolkit Setup Incomplete';
+    WizardForm.FinishedLabel.Caption :=
+      'Files were copied, but creating the Python environment failed. Check your connection and uv installation, then re-run this installer.';
+  end;
 end;

@@ -133,8 +133,9 @@ LAUNCHER
   local desktop_dir=""
   if command -v xdg-user-dir >/dev/null 2>&1; then
     desktop_dir="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+    desktop_dir="${desktop_dir%/}"
   fi
-  if [[ -z "$desktop_dir" ]]; then
+  if [[ -z "$desktop_dir" || "$desktop_dir" != /* || "$desktop_dir" == "${HOME%/}" ]]; then
     desktop_dir="$HOME/Desktop"
   fi
   mkdir -p "$desktop_dir"

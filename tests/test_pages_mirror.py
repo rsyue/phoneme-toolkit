@@ -136,8 +136,8 @@ class _ImageAndBadgeParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         t = tag.lower()
-        if t == "p" and attr_map.get("align", "").lower() == "center":
-            self._in_center_p = True
+        if t == "p":
+            self._in_center_p = attr_map.get("align", "").lower() == "center"
         elif t == "a":
             self._href_stack.append(attr_map.get("href", ""))
         elif t == "img":
@@ -165,6 +165,7 @@ def test_build_page_renders_real_readme_without_relative_repo_links() -> None:
     assert 'p[align="center"] { text-align: center; }' in page
     parser = _ImageAndBadgeParser()
     parser.feed(page)
+    parser.close()
     assert len(parser.repo_images) >= 6
     assert all(is_centered for _src, is_centered in parser.repo_images), parser.repo_images
     pypi_url = "https://pypi.org/project/phoneme-toolkit/"
