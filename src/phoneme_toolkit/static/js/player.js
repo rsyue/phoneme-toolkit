@@ -90,7 +90,8 @@ export class PlaybackController {
     return this.audio.currentTime || 0;
   }
 
-  seekAndPlay(timeSec) {
+  /** Move the playhead to `timeSec` without starting playback. */
+  seek(timeSec) {
     if (this.timeline.duration <= 0 || !Number.isFinite(timeSec)) return;
     const clamped = Math.max(0, Math.min(this.timeline.duration, timeSec));
     this._stopAt =
@@ -98,8 +99,13 @@ export class PlaybackController {
         ? this.selection.end
         : null;
     this.audio.currentTime = clamped;
-    this.audio.play().catch(() => {});
     this.onUpdate();
+  }
+
+  seekAndPlay(timeSec) {
+    if (this.timeline.duration <= 0 || !Number.isFinite(timeSec)) return;
+    this.seek(timeSec);
+    this.audio.play().catch(() => {});
   }
 
   togglePlayPause() {

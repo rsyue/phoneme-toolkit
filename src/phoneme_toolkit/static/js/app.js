@@ -181,7 +181,7 @@ selection.subscribe(() => {
 });
 
 for (const canvas of [waveformCanvas, textCanvas, ipaCanvas, rulerCanvas]) {
-  attachPointerInteraction(canvas, timeline, selection, (timeSec) => player.seekAndPlay(timeSec));
+  attachPointerInteraction(canvas, timeline, selection, (timeSec) => player.seek(timeSec));
 }
 
 async function ensureIpaLoaded({ drawFallback = true } = {}) {
