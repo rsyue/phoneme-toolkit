@@ -17,6 +17,7 @@ from phoneme_toolkit.backends.base import (
     clamp_time_span,
     validate_sample_inputs,
 )
+from phoneme_toolkit.hardware import resolve_torch_device
 from phoneme_toolkit.schemas import (
     TranscriptionConfig,
     TranscriptResult,
@@ -112,9 +113,19 @@ class OpenAIWhisperTranscriber:
             except (ImportError, OSError) as err:
                 logger.warning("Failed to import openai-whisper: %s", err)
                 raise BackendUnavailableError(OPENAI_WHISPER_INSTALL_HINT) from err
-            device = None if self._config.device == "auto" else self._config.device
-            logger.info("Loading openai-whisper model %s", self._config.model_size.value)
-            self._model = whisper_mod.load_model(self._config.model_size.value, device=device)
+            device = resolve_torch_device(self._config.device)
+            logger.info(
+                "Loading openai-whisper model %s on %s", self._config.model_size.value, device
+            )
+            try:
+                self._model = whisper_mod.load_model(self._config.model_size.value, device=device)
+            except (RuntimeError, NotImplementedError) as err:
+                if device == "cpu":
+                    raise
+                logger.warning(
+                    "openai-whisper failed to load on %s (%s); falling back to cpu.", device, err
+                )
+                self._model = whisper_mod.load_model(self._config.model_size.value, device="cpu")
         return self._model
 
     def transcribe_samples(

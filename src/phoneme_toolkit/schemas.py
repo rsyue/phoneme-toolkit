@@ -46,7 +46,7 @@ class TranscriptionConfig(_FrozenModel):
     """Settings controlling a single Whisper transcription run."""
 
     model_size: WhisperModelSize = WhisperModelSize.BASE
-    device: Literal["auto", "cpu", "cuda"] = "auto"
+    device: Literal["auto", "cpu", "cuda", "mps"] = "auto"
     compute_type: str = "int8"
     language: str | None = None
     backend: BackendName = BackendName.FASTER_WHISPER
@@ -135,6 +135,18 @@ class WaveformData(_FrozenModel):
     peaks: list[float]
 
 
+class HardwareSummary(_FrozenModel):
+    """Detected hardware accelerator metadata exposed by `/api/models`."""
+
+    platform_label: str
+    torch_device: Literal["mps", "cuda", "cpu"]
+    ctranslate2_device: Literal["cuda", "cpu"]
+    accelerator_name: str | None = None
+    is_apple_silicon: bool = False
+    is_rocm: bool = False
+    startup_message: str
+
+
 class ModelsResponse(_FrozenModel):
     """Available Whisper model sizes, backends, default selection, and optional status."""
 
@@ -146,6 +158,7 @@ class ModelsResponse(_FrozenModel):
     )
     default_backend: BackendName = BackendName.FASTER_WHISPER
     acoustic_available: bool = False
+    hardware: HardwareSummary | None = None
 
 
 class TranscribeResponse(_FrozenModel):

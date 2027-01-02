@@ -16,6 +16,7 @@ from phoneme_toolkit.backends.base import (
     clamp_time_span,
     validate_sample_inputs,
 )
+from phoneme_toolkit.hardware import resolve_ctranslate2_device
 from phoneme_toolkit.schemas import (
     TranscriptionConfig,
     TranscriptResult,
@@ -110,12 +111,27 @@ class WhisperTranscriber:
 
     def _get_model(self) -> _FasterWhisperModelLike:
         if self._model is None:
-            logger.info("Loading faster-whisper model %s", self._config.model_size.value)
-            self._model = WhisperModel(
-                self._config.model_size.value,
-                device=self._config.device,
-                compute_type=self._config.compute_type,
+            device = resolve_ctranslate2_device(self._config.device)
+            logger.info(
+                "Loading faster-whisper model %s on %s", self._config.model_size.value, device
             )
+            try:
+                self._model = WhisperModel(
+                    self._config.model_size.value,
+                    device=device,
+                    compute_type=self._config.compute_type,
+                )
+            except (RuntimeError, ValueError) as err:
+                if device == "cpu":
+                    raise
+                logger.warning(
+                    "faster-whisper failed to load on %s (%s); falling back to cpu.", device, err
+                )
+                self._model = WhisperModel(
+                    self._config.model_size.value,
+                    device="cpu",
+                    compute_type=self._config.compute_type,
+                )
         return self._model
 
     def transcribe_samples(

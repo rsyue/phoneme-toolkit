@@ -36,6 +36,7 @@ from phoneme_toolkit.forced_align import (
     ForcedAlignUnavailableError,
     Wav2Vec2ForcedAligner,
 )
+from phoneme_toolkit.hardware import get_hardware_info
 from phoneme_toolkit.ipa import words_to_ipa
 from phoneme_toolkit.pipeline import AcousticRecognizerLike, run_batch
 from phoneme_toolkit.range_response import serve_audio
@@ -43,6 +44,7 @@ from phoneme_toolkit.schemas import (
     AlignmentMode,
     BackendName,
     DatasetExportRequest,
+    HardwareSummary,
     IpaMode,
     IpaRequest,
     IpaResponse,
@@ -400,10 +402,20 @@ def _register_routes(
 
     @app.get("/api/models", response_model=ModelsResponse)
     async def list_models() -> ModelsResponse:
+        hw = get_hardware_info()
         return ModelsResponse(
             models=list(WhisperModelSize),
             available_backends=await run_in_threadpool(available_backends),
             acoustic_available=acoustic_ipa.is_acoustic_available(),
+            hardware=HardwareSummary(
+                platform_label=hw.platform_label,
+                torch_device=hw.torch_device,
+                ctranslate2_device=hw.ctranslate2_device,
+                accelerator_name=hw.accelerator_name,
+                is_apple_silicon=hw.is_apple_silicon,
+                is_rocm=hw.is_rocm,
+                startup_message=hw.startup_message,
+            ),
         )
 
     @app.post("/api/transcribe", response_model=TranscribeResponse)
