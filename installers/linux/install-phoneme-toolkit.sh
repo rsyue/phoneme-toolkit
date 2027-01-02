@@ -130,7 +130,13 @@ exec "$SCRIPT_DIR/.venv/bin/phoneme-toolkit" serve
 LAUNCHER
   chmod +x "$install_dir/launch.sh"
 
-  local desktop_dir="$HOME/Desktop"
+  local desktop_dir=""
+  if command -v xdg-user-dir >/dev/null 2>&1; then
+    desktop_dir="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+  fi
+  if [[ -z "$desktop_dir" ]]; then
+    desktop_dir="$HOME/Desktop"
+  fi
   mkdir -p "$desktop_dir"
   local desktop_file="$desktop_dir/phoneme-toolkit.desktop"
   cat > "$desktop_file" <<EOF

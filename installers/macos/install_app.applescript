@@ -61,7 +61,7 @@ on run
   set qDir to quoted form of installDir
   set qIcon to quoted form of (appPath & "Contents/Resources/PhonemeToolkit.icns")
   try
-    do shell script "set -euo pipefail
+    do shell script "set -eu
 mkdir -p " & qDir & "
 " & qUv & " venv --python 3.12 " & qDir & "/.venv
 " & qUv & " pip install --python " & qDir & "/.venv/bin/python phoneme-toolkit
@@ -83,7 +83,7 @@ chmod +x " & qDir & "/launch.command"
   set qLaunchTarget to quoted form of (installDir & "/launch.command")
   set launchScript to "set target to do shell script \"cat \" & quoted form of (POSIX path of (path to me) & \"Contents/Resources/launch_path\")" & linefeed & "do shell script \"open -a Terminal \" & quoted form of target"
   try
-    do shell script "set -euo pipefail
+    do shell script "set -eu
 rm -rf " & qDesktopApp & "
 osacompile -o " & qDesktopApp & " -e " & quoted form of launchScript & "
 rm -f " & qDesktopApp & "/Contents/Resources/Assets.car " & qDesktopApp & "/Contents/Resources/applet.icns

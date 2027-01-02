@@ -1,7 +1,11 @@
 """Tests validating macOS, Linux, and Windows installers and release build workflow."""
 
+import base64
+import io
 import shutil
 import subprocess
+import sys
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -58,8 +62,9 @@ def test_shell_installers_pass_syntax_check() -> None:
         assert res.returncode == 0, f"{script.name}: {res.stderr}"
 
 
-def test_macos_installer_contains_required_wizard_steps() -> None:
-    applescript = (MACOS_DIR / "install_app.applescript").read_text(encoding="utf-8")
+def test_macos_installer_contains_required_wizard_steps(tmp_path: Path) -> None:
+    script_path = MACOS_DIR / "install_app.applescript"
+    applescript = script_path.read_text(encoding="utf-8")
     assert "PhonemeToolkit.icns" in applescript
     assert "Install uv?" in applescript
     assert "https://astral.sh/uv/install.sh" in applescript
@@ -70,6 +75,20 @@ def test_macos_installer_contains_required_wizard_steps() -> None:
     assert "Assets.car" in applescript
     assert "CFBundleIconName" in applescript
     assert "codesign --force --sign -" in applescript
+    assert 'do shell script "set -eu\n' in applescript
+    assert 'do shell script "set -euo pipefail' not in applescript
+
+    if sys.platform == "darwin":
+        osacompile = shutil.which("osacompile")
+        if osacompile is not None:
+            out_app = tmp_path / "Installer.app"
+            compiled = subprocess.run(  # noqa: S603 -- fixed macOS osacompile check
+                [osacompile, "-o", str(out_app), str(script_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert compiled.returncode == 0, compiled.stderr
 
     build_sh = (MACOS_DIR / "build_dmg.sh").read_text(encoding="utf-8")
     assert "docs/images/logo.png" in build_sh
@@ -79,6 +98,7 @@ def test_macos_installer_contains_required_wizard_steps() -> None:
     assert "Assets.car" in build_sh and "CFBundleIconName" in build_sh
     assert "setIconForFileOptions" in build_sh
     assert "codesign --force --sign -" in build_sh
+    assert "Python 3.11+" in build_sh and "sys.version_info >= (3, 11)" in build_sh
 
 
 def test_linux_installer_and_self_extracting_bundle(tmp_path: Path) -> None:
@@ -87,12 +107,16 @@ def test_linux_installer_and_self_extracting_bundle(tmp_path: Path) -> None:
         "zenity",
         "kdialog",
         "https://astral.sh/uv/install.sh",
+        "xdg-user-dir DESKTOP",
         "phoneme-toolkit.desktop",
         "Terminal=true",
         "Icon=$icon_dest",
         'DEFAULT_DIR="$HOME/phoneme-toolkit"',
     ):
         assert token in script_text
+
+    build_sh = (LINUX_DIR / "build_linux_installer.sh").read_text(encoding="utf-8")
+    assert "Python 3.11+" in build_sh and "sys.version_info >= (3, 11)" in build_sh
 
     bash = _require_bash()
     out_dir = tmp_path / "installers"
@@ -111,6 +135,17 @@ def test_linux_installer_and_self_extracting_bundle(tmp_path: Path) -> None:
         [bash, "-n", str(bundles[0])], capture_output=True, text=True, check=False
     )
     assert syntax.returncode == 0, syntax.stderr
+
+    marker = "__ARCHIVE_BELOW__\n"
+    encoded = content.split(marker, 1)[1]
+    archive_bytes = base64.b64decode(encoded)
+    extract_dir = tmp_path / "extracted"
+    extract_dir.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tar:
+        tar.extractall(path=extract_dir, filter="data")
+    for name in ("install-phoneme-toolkit.sh", "logo.png", "favicon.png"):
+        target = extract_dir / name
+        assert target.is_file() and target.stat().st_size > 0, f"Missing payload file: {name}"
 
 
 def test_windows_installer_script_and_launchers() -> None:
