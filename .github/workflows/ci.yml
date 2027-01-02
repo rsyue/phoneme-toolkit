@@ -36,25 +36,7 @@ jobs:
         run: |
           rm -rf dist
           uv build --wheel --out-dir dist
-          uv run --python "$PYTHON_VERSION" python -c '
-          import configparser, pathlib, zipfile
-          wheels = list(pathlib.Path("dist").glob("phoneme_toolkit-*.whl"))
-          assert len(wheels) == 1, wheels
-          with zipfile.ZipFile(wheels[0]) as zf:
-              names = set(zf.namelist())
-              assert "phoneme_toolkit/static/index.html" in names
-              assert "phoneme_toolkit/static/styles.css" in names
-              assert "phoneme_toolkit/static/favicon.png" in names
-              assert "phoneme_toolkit/static/favicon.ico" in names
-              for js in sorted(pathlib.Path("src/phoneme_toolkit/static/js").glob("*.js")):
-                  assert f"phoneme_toolkit/static/js/{js.name}" in names, js.name
-              assert not any(n.startswith("scripts/") or n.endswith("tasks.py") for n in names), "dev tasks leaked into wheel"
-              ep = next((n for n in names if n.endswith(".dist-info/entry_points.txt")), None)
-              assert ep is not None, "entry_points.txt missing from wheel"
-              cfg = configparser.ConfigParser()
-              cfg.read_string(zf.read(ep).decode("utf-8"))
-              assert dict(cfg["console_scripts"]) == {"phoneme-toolkit": "phoneme_toolkit.cli:main"}
-          '
+          uv run --python "$PYTHON_VERSION" python scripts/tasks.py verify-wheel
           uv run --isolated --no-project --python "$PYTHON_VERSION" --with dist/phoneme_toolkit-*.whl python -I -c 'import pathlib, phoneme_toolkit; assert phoneme_toolkit.__version__ != "0.0.0+unknown"; assert "site-packages" in pathlib.Path(phoneme_toolkit.__file__).parts; print(phoneme_toolkit.__version__)'
           rm -rf dist
 

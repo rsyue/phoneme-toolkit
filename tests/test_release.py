@@ -3,6 +3,7 @@
 import importlib.util
 import re
 import tomllib
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,12 @@ _READ_ONLY_PERMS = frozenset({"read", "none"})
 _RELEASE_CHECK_CMD = re.compile(
     r"(?:^|\s)uv\s+run\s+python\s+scripts/tasks\.py\s+release-check(?:\s|$)"
 )
-_TWINE_CHECK_CMD = re.compile(r"(?:^|\s)(?:uvx|uv\s+run)\s+twine\s+check\s+dist/\*(?:\s|$)")
+_VERIFY_WHEEL_CMD = re.compile(
+    r"(?:^|\s)uv\s+run\s+python\s+scripts/tasks\.py\s+verify-wheel(?:\s|$)"
+)
+_TWINE_CHECK_CMD = re.compile(
+    r"(?:^|\s)(?:uvx\s+twine==\d+\.\d+\.\d+|uv\s+run\s+twine)\s+check\s+dist/\*(?:\s|$)"
+)
 _URL_LITERAL_RE = re.compile(r"https://[^\s'\"]+")
 
 
@@ -152,8 +158,10 @@ def _check_build_job(build_job: dict[str, Any]) -> list[str]:
     run_lines = _active_run_lines(build_job.get("steps"))
     if not any(_RELEASE_CHECK_CMD.search(line) for line in run_lines):
         errors.append("Build job must execute release-check in an active run step.")
+    if not any(_VERIFY_WHEEL_CMD.search(line) for line in run_lines):
+        errors.append("Build job must execute verify-wheel in an active run step.")
     if not any(_TWINE_CHECK_CMD.search(line) for line in run_lines):
-        errors.append("Build job must execute twine check dist/* in an active run step.")
+        errors.append("Build job must execute pinned twine check dist/* in an active run step.")
     return errors
 
 
@@ -277,7 +285,8 @@ def _minimal_valid_workflow() -> str:
             "      - run: |",
             "          echo 'uses: fake/action@notasha'",
             "          uv run python scripts/tasks.py release-check",
-            "          uvx twine check dist/*",
+            "          uv run python scripts/tasks.py verify-wheel",
+            "          uvx twine==7.0.0 check dist/*",
             "  publish:",
             "    needs: [build]",
             "    runs-on: ubuntu-latest",
@@ -302,8 +311,12 @@ def test_repo_passes_release_readiness_check() -> None:
 
 def test_release_check_catches_tag_mismatch_and_relative_images(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.2.3"\n', encoding="utf-8")
-    (tmp_path / "README.md").write_text("![Logo](docs/images/logo.png)\n", encoding="utf-8")
-    (tmp_path / "CHANGELOG.md").write_text("## [Unreleased]\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text(
+        "![Logo](./docs/images/logo.png)\n"
+        "![Missing](https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/nope.png)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "CHANGELOG.md").write_text("## [1.2.30] - 2027-01-01\n", encoding="utf-8")
     static_dir = tmp_path / "src/phoneme_toolkit/static"
     static_dir.mkdir(parents=True)
     (static_dir / "favicon.png").write_bytes(b"png")
@@ -311,8 +324,34 @@ def test_release_check_catches_tag_mismatch_and_relative_images(tmp_path: Path) 
     errors = _TASKS.check_release_readiness(tmp_path, expected_tag="1.2.3")
     assert any("does not match" in e for e in errors)
     assert any("relative docs/images/" in e for e in errors)
+    assert any("missing docs/images asset: nope.png" in e for e in errors)
     assert any("CHANGELOG.md does not mention version 1.2.3" in e for e in errors)
     assert any("favicon.ico" in e for e in errors)
+
+
+def test_verify_wheel_validates_assets_and_entry_points(tmp_path: Path) -> None:
+    js_dir = tmp_path / "src/phoneme_toolkit/static/js"
+    js_dir.mkdir(parents=True)
+    (js_dir / "app.js").write_text("", encoding="utf-8")
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    whl = dist_dir / "phoneme_toolkit-1.0.0-py3-none-any.whl"
+    with zipfile.ZipFile(whl, "w") as zf:
+        for asset in ("index.html", "styles.css", "favicon.png", "favicon.ico", "js/app.js"):
+            zf.writestr(f"phoneme_toolkit/static/{asset}", "ok")
+        zf.writestr(
+            "phoneme_toolkit-1.0.0.dist-info/entry_points.txt",
+            "[console_scripts]\nphoneme-toolkit = phoneme_toolkit.cli:main\n",
+        )
+    assert _TASKS.verify_wheel(dist_dir, root=tmp_path) == []
+
+    bad_whl = dist_dir / "phoneme_toolkit-1.0.0-py3-none-any.whl"
+    with zipfile.ZipFile(bad_whl, "w") as zf:
+        zf.writestr("scripts/tasks.py", "")
+    errors = _TASKS.verify_wheel(dist_dir, root=tmp_path)
+    assert any("favicon.png" in e for e in errors)
+    assert any("scripts leaked" in e for e in errors)
+    assert any("entry_points.txt missing" in e for e in errors)
 
 
 def test_release_check_catches_missing_changelog_and_favicon_png(tmp_path: Path) -> None:
@@ -370,8 +409,14 @@ def test_publish_workflow_uses_trusted_publishing() -> None:
             "Build job must execute release-check",
         ),
         (
-            lambda wf: wf.replace("uvx twine check dist/*", "uvx twine check dist/* || true"),
-            "Build job must execute twine check",
+            lambda wf: wf.replace("uvx twine==7.0.0 check dist/*", "uvx twine check dist/*"),
+            "pinned twine check",
+        ),
+        (
+            lambda wf: wf.replace(
+                "uvx twine==7.0.0 check dist/*", "uvx twine==7.0.0 check dist/* || true"
+            ),
+            "Build job must execute pinned twine check",
         ),
         (
             lambda wf: wf.replace("    needs: [build]\n", ""),

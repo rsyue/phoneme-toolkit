@@ -118,13 +118,13 @@ To integrate another STT model, add a member to `BackendName` in `src/phoneme_to
 uv run python scripts/tasks.py ci-all   # format check, lint, strict mypy, JS syntax check (needs Node.js), and pytest
 ```
 
-Available tasks in `scripts/tasks.py`: `format`, `lint`, `typecheck`, `js-check`, `test`, `release-check`, and `ci-all`.
+Available tasks in `scripts/tasks.py`: `format`, `lint`, `typecheck`, `js-check`, `test`, `release-check`, `verify-wheel`, and `ci-all`.
 
 ## Publishing
 
 Published GitHub Releases automatically trigger two workflows:
 - **PyPI** (`.github/workflows/publish.yml`): runs `ci-all`, verifies `release-check`, builds sdist/wheel, checks metadata with `twine`, and publishes via OIDC Trusted Publishing (configure the `pypi` and `testpypi` environments and Trusted Publishers on PyPI).
-- **Project page** (`.github/workflows/mirror-pages.yml`): runs `uv run python scripts/build_pages_mirror.py` to render this README to [`https://rsyue.github.io/phoneme-toolkit/`](https://rsyue.github.io/phoneme-toolkit/) (requires a scoped `PAGES_SYNC_TOKEN` repository secret with write access to `rsyue/rsyue.github.io`).
+- **Project page** (`.github/workflows/mirror-pages.yml`): runs `uv run --no-project python scripts/build_pages_mirror.py` to render this README to [`https://rsyue.github.io/phoneme-toolkit/`](https://rsyue.github.io/phoneme-toolkit/) (requires a scoped `PAGES_SYNC_TOKEN` repository secret with write access to `rsyue/rsyue.github.io`).
 
 ## License
 
