@@ -23,6 +23,7 @@
           <label class="field"><span>Model</span><select id="model-select" aria-label="Whisper model"></select></label>
           <label class="field"><span>Align</span><select id="align-select" aria-label="Word alignment mode"><option value="energy">Energy</option><option value="forced">Forced (Wav2Vec2)</option><option value="none">None</option></select></label>
           <label class="field"><span>Language</span><input id="language-input" type="text" placeholder="auto" maxlength="10" /></label>
+          <button id="settings-btn" class="btn btn-sm" type="button">Settings</button>
         </div>
       </header>
       <section id="drop-zone" class="upload-zone" aria-label="Audio input">
@@ -92,6 +93,32 @@
         <div id="transcript-text" class="transcript-text"></div>
       </section>
     </main>
+    <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+      <div class="settings-header">
+        <h2 id="settings-title">Settings</h2>
+        <button id="settings-close-btn" class="btn btn-sm" type="button">Close</button>
+      </div>
+      <div class="settings-section">
+        <div class="settings-meta"><strong>Version:</strong> <span id="settings-version">—</span></div>
+        <div class="settings-meta"><strong>Hardware:</strong> <span id="settings-hardware">Detecting...</span></div>
+      </div>
+      <div class="settings-section">
+        <h3>Updates</h3>
+        <div class="settings-actions">
+          <button id="check-updates-btn" class="btn btn-sm" type="button">Check for Updates</button>
+          <button id="install-update-btn" class="btn btn-sm btn-primary" type="button" hidden>Install Update</button>
+        </div>
+        <p id="update-status" class="status" role="status" aria-live="polite"></p>
+      </div>
+      <div class="settings-section">
+        <h3>Optional Extras</h3>
+        <div id="extras-list" class="extras-list"></div>
+        <div class="settings-actions">
+          <button id="install-extras-btn" class="btn btn-sm btn-primary" type="button">Install Selected Extras</button>
+        </div>
+        <p id="settings-install-status" class="status" role="status" aria-live="polite"></p>
+      </div>
+    </dialog>
     <script type="module" src="/static/js/app.js"></script>
   </body>
 </html>

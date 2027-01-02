@@ -79,6 +79,7 @@ def test_timeline_static_assets_and_panel_markup() -> None:
             "recorder.js",
             "ruler.js",
             "selection.js",
+            "settings.js",
             "text_panel.js",
             "timeline.js",
             "waveform_panel.js",
@@ -100,6 +101,8 @@ def test_timeline_static_assets_and_panel_markup() -> None:
         assert 'id="play-sel-btn"' not in html and 'id="clear-sel-btn"' not in html
         assert client.get("/").headers.get("cache-control") == "no-store"
         assert client.get("/static/js/app.js").headers.get("cache-control") == "no-store"
+        assert 'id="settings-btn"' in html and 'id="settings-dialog"' in html
+        assert 'id="check-updates-btn"' in html and 'id="install-extras-btn"' in html
 
 
 def _run_node_module(script: str) -> None:

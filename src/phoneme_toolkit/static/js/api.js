@@ -54,3 +54,22 @@ export async function exportDataset(body) {
   const match = disposition.match(/filename="([^"]+)"/);
   return { blob: await res.blob(), filename: match ? match[1] : "dataset.tsv" };
 }
+
+/** Fetch current version, hardware summary, and optional extras catalog. */
+export function fetchSettings() {
+  return requestJson("/api/settings");
+}
+
+/** Check PyPI for a newer release of phoneme-toolkit. */
+export function checkForUpdates() {
+  return requestJson("/api/settings/check-updates");
+}
+
+/** Trigger a `uv pip install` upgrade and/or optional extra install on the local server. */
+export function installSettingsPackages(body) {
+  return requestJson("/api/settings/install", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}

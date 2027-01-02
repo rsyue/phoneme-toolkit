@@ -77,6 +77,7 @@ This starts a local web server at `http://127.0.0.1:8000` and opens your browser
   ```
 
   Note that multi-second segments produce large JSON array cells, which can exceed default CSV field limits when reading back.
+- **Settings & updates:** click **Settings** in the top bar to view the current version and detected hardware, check PyPI for newer releases (with a single **Install Update** button running `uv pip install --upgrade`), or select optional extras (such as **Acoustic IPA & Forced Alignment** or **OpenAI Whisper**) with download-size hints and install them via `uv pip`. Close and reopen the app after installing.
 - **CLI IPA & acoustic timing:** add `--ipa` to `phoneme-toolkit transcribe` for word-level IPA tokens in JSON output, or `--ipa --ipa-mode acoustic` with the `acoustic` extra installed. Acoustic phone spans use exact Wav2Vec2 CNN frame timing (20 ms stride, 25 ms receptive field; proportional fallback otherwise) and expand onto the active RMS speech envelope so phones meet cleanly inside speech bursts while pauses remain unspanned.
 
 For headless CLI JSON output:
