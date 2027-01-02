@@ -4,9 +4,11 @@ import csv
 import io
 import json
 import struct
+import threading
 import wave
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from phoneme_toolkit.export import EXPORT_COLUMNS, build_error_mask, build_tsv_dataset
@@ -19,7 +21,7 @@ from phoneme_toolkit.schemas import (
     TranscriptSegment,
     TranscriptWord,
 )
-from phoneme_toolkit.server import create_app
+from phoneme_toolkit.server import DEFAULT_MAX_EXPORT_BYTES, create_app
 
 
 def _write_wav(path: Path, sample_rate: int = 16000, n_frames: int = 16000) -> bytes:
@@ -128,3 +130,158 @@ def test_export_endpoint_statuses(tmp_path: Path) -> None:
 
         cross = client.post("/api/export", json=payload, headers={"Origin": "https://evil.example"})
         assert cross.status_code == 403
+
+        empty_segs = client.post("/api/export", json={**payload, "segments": []})
+        assert empty_segs.status_code == 422
+
+        bad_bounds = client.post(
+            "/api/export",
+            json={**payload, "segments": [{**payload["segments"][0], "start": 0.6, "end": 0.4}]},
+        )
+        assert bad_bounds.status_code == 422
+
+        neg_bounds = client.post(
+            "/api/export",
+            json={**payload, "segments": [{**payload["segments"][0], "start": -0.1, "end": 0.5}]},
+        )
+        assert neg_bounds.status_code == 422
+
+        oversized = json.dumps({**payload, "language": "x" * (DEFAULT_MAX_EXPORT_BYTES + 1)})
+        too_big = client.post(
+            "/api/export",
+            content=oversized,
+            headers={"content-type": "application/json"},
+        )
+        assert too_big.status_code == 413
+
+
+def test_export_boundaries_resampling_and_cr_sanitization(tmp_path: Path) -> None:
+    wav_16k = tmp_path / "long.wav"
+    _write_wav(wav_16k, sample_rate=16000, n_frames=24000)
+
+    clean_req = DatasetExportRequest(
+        session_id="s1",
+        segments=[
+            ExportSegment(
+                start=0.0,
+                end=1.5,
+                original_text="a\rb",
+                transcription="a\rb",
+                original_ipa="i\rpa",
+                ipa="i\rpa",
+            )
+        ],
+        modified_only=True,
+    )
+    header_only = list(
+        csv.reader(io.StringIO(build_tsv_dataset(wav_16k, "long.wav", clean_req)), delimiter="\t")
+    )
+    assert len(header_only) == 1 and tuple(header_only[0]) == EXPORT_COLUMNS
+
+    long_req = clean_req.model_copy(update={"modified_only": False})
+    old_limit = csv.field_size_limit()
+    try:
+        csv.field_size_limit(10 * 1024 * 1024)
+        rows = list(
+            csv.reader(
+                io.StringIO(build_tsv_dataset(wav_16k, "long.wav", long_req)), delimiter="\t"
+            )
+        )
+    finally:
+        csv.field_size_limit(old_limit)
+    assert len(rows) == 2
+    row = dict(zip(rows[0], rows[1], strict=True))
+    assert row["original_text"] == "a b" and row["transcription"] == "a b"
+    assert row["original_ipa"] == "i pa" and row["ipa"] == "i pa"
+    assert len(json.loads(row["array"])) == len(json.loads(row["is_wrong"])) == 24000
+
+    wav_44k = tmp_path / "high_sr.wav"
+    _write_wav(wav_44k, sample_rate=44100, n_frames=44100)
+    resample_req = DatasetExportRequest(
+        session_id="s2",
+        segments=[ExportSegment(start=0.0, end=1.0, original_text="ok", transcription="ok")],
+    )
+    old_limit = csv.field_size_limit()
+    try:
+        csv.field_size_limit(10 * 1024 * 1024)
+        r_rows = list(
+            csv.reader(
+                io.StringIO(build_tsv_dataset(wav_44k, "high_sr.wav", resample_req)), delimiter="\t"
+            )
+        )
+    finally:
+        csv.field_size_limit(old_limit)
+    r_first = dict(zip(r_rows[0], r_rows[1], strict=True))
+    assert r_first["sampling_rate"] == "16000"
+    assert len(json.loads(r_first["array"])) == len(json.loads(r_first["is_wrong"])) == 16000
+
+
+def test_export_returns_400_on_corrupt_audio_and_503_when_busy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wav_bytes = _write_wav(tmp_path / "ok.wav")
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _BlockingTranscriber(_FakeTranscriber):
+        def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
+            entered.set()
+            release.wait(timeout=5)
+            return super().transcribe(audio_path, language=language)
+
+    with TestClient(
+        create_app(transcriber_factory=_FakeTranscriber, max_concurrent_jobs=1)
+    ) as client:
+        tx = client.post("/api/transcribe", files={"audio": ("demo.wav", wav_bytes, "audio/wav")})
+        session_id = tx.json()["session_id"]
+        payload = {
+            "session_id": session_id,
+            "segments": [
+                {"start": 0.0, "end": 0.5, "original_text": "hello", "transcription": "hello"}
+            ],
+        }
+
+        def _raise_decode_err(*_args: object, **_kwargs: object) -> object:
+            raise ValueError("undecodable audio")
+
+        monkeypatch.setattr("phoneme_toolkit.export.decode_mono_audio", _raise_decode_err)
+        bad = client.post("/api/export", json=payload)
+        assert bad.status_code == 400
+
+    with TestClient(
+        create_app(transcriber_factory=_BlockingTranscriber, max_concurrent_jobs=1)
+    ) as client:
+        # First upload completes immediately so we hold a live session_id.
+        release.set()
+        created = client.post("/api/transcribe", files={"audio": ("s.wav", wav_bytes, "audio/wav")})
+        assert created.status_code == 200
+        live_sid = created.json()["session_id"]
+
+        entered.clear()
+        release.clear()
+        result_box: list[int] = []
+
+        def _hold() -> None:
+            res = client.post(
+                "/api/transcribe", files={"audio": ("hold.wav", wav_bytes, "audio/wav")}
+            )
+            result_box.append(res.status_code)
+
+        worker = threading.Thread(target=_hold)
+        worker.start()
+        assert entered.wait(timeout=5)
+        try:
+            busy_live = client.post(
+                "/api/export",
+                json={
+                    "session_id": live_sid,
+                    "segments": [
+                        {"start": 0.0, "end": 0.5, "original_text": "a", "transcription": "a"}
+                    ],
+                },
+            )
+            assert busy_live.status_code == 503
+        finally:
+            release.set()
+            worker.join(timeout=5)
+        assert result_box == [200]
