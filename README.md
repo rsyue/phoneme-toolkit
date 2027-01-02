@@ -92,7 +92,7 @@ Supported `--model` values (default: `base`): `tiny`, `tiny.en`, `base`, `base.e
 Optional flags (run `uv run phoneme-toolkit transcribe --help` for full details):
 - `--backend {faster-whisper,openai-whisper}` (default: `faster-whisper`)
 - `--language <code>` (optional ISO code; blank auto-detects)
-- `--device {auto,cpu,cuda}` (default: `auto`)
+- `--device {auto,cpu,cuda,mps}` (default: `auto`; on launch, detects Apple Silicon `mps`, NVIDIA `cuda`, or AMD ROCm and prints the active device, falling back to `cpu` when unavailable or unsupported—`faster-whisper` uses `cuda` or `cpu`)
 - `--compute-type <type>` (`faster-whisper` only, default: `int8`)
 - `--no-vad` (`faster-whisper` only)
 - `--align {none,energy,forced}` (default: `energy`)

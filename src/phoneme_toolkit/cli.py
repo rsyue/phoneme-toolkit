@@ -22,6 +22,7 @@ from phoneme_toolkit.backends import (
     is_backend_available,
 )
 from phoneme_toolkit.forced_align import FORCED_ALIGN_INSTALL_HINT, ForcedAlignUnavailableError
+from phoneme_toolkit.hardware import get_hardware_info
 from phoneme_toolkit.pipeline import transcribe_and_align
 from phoneme_toolkit.schemas import (
     AlignmentMode,
@@ -60,7 +61,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     tx.add_argument(
         "--device",
-        choices=("auto", "cpu", "cuda"),
+        choices=("auto", "cpu", "cuda", "mps"),
         default="auto",
         help="Compute device (default: auto).",
     )
@@ -143,6 +144,7 @@ def _is_loopback_host(host: str) -> bool:
 
 def _run_serve(host: str, port: int, *, open_browser: bool) -> None:
     url = _browser_url(host, port)
+    print(get_hardware_info().startup_message)
     print(f"Serving phoneme-toolkit at {url}")
     if _is_loopback_host(host):
         app = create_app()
@@ -211,6 +213,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.ipa and args.ipa_mode == IpaMode.ACOUSTIC and not acoustic_ipa.is_acoustic_available():
         print(f"Error: {acoustic_ipa.ACOUSTIC_INSTALL_HINT}", file=sys.stderr)
         sys.exit(1)
+    print(get_hardware_info().startup_message, file=sys.stderr)
     normalized_lang = (args.language or "").strip() or None
     config = TranscriptionConfig(
         model_size=args.model,

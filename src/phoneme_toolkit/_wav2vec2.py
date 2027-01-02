@@ -7,12 +7,14 @@ import importlib.util
 import logging
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+
+from phoneme_toolkit.hardware import resolve_torch_device
 
 logger = logging.getLogger(__name__)
 WAV2VEC2_SR = 16000
@@ -64,6 +66,7 @@ class LoadedWav2Vec2:
     vocab: Mapping[str, int]
     id_to_token: Mapping[int, str]
     blank_id: int
+    device: str = "cpu"
 
 
 def _to_valid_int(value: object, label: str, model_id: str) -> int:
@@ -134,6 +137,18 @@ class Wav2Vec2ModelLoader:
             processor = tf_mod.AutoProcessor.from_pretrained(self.model_id, trust_remote_code=False)
             model = tf_mod.Wav2Vec2ForCTC.from_pretrained(self.model_id, trust_remote_code=False)
             model.eval()
+            device = resolve_torch_device("auto")
+            if device != "cpu":
+                try:
+                    model = model.to(device)
+                except (RuntimeError, NotImplementedError) as err:
+                    logger.warning(
+                        "Failed to place %s on %s (%s); falling back to cpu.",
+                        self.model_id,
+                        device,
+                        err,
+                    )
+                    device = "cpu"
             raw_vocab = processor.tokenizer.get_vocab()
             vocab = {
                 str(tok): _to_valid_int(idx, f"vocab id for {tok!r}", self.model_id)
@@ -147,18 +162,38 @@ class Wav2Vec2ModelLoader:
                 vocab=MappingProxyType(vocab),
                 id_to_token=MappingProxyType({idx: tok for tok, idx in vocab.items()}),
                 blank_id=blank_id,
+                device=device,
             )
             self._loaded = loaded
             return loaded
+
+    def _forward_logits(
+        self, loaded: LoadedWav2Vec2, samples: npt.NDArray[np.float32], sample_rate: int
+    ) -> Any:  # noqa: ANN401 -- optional torch tensor
+        inputs = loaded.processor(samples, sampling_rate=sample_rate, return_tensors="pt")
+        values = inputs.input_values
+        if loaded.device != "cpu":
+            try:
+                with loaded.torch.no_grad():
+                    return loaded.model(values.to(loaded.device)).logits[0]
+            except (RuntimeError, NotImplementedError) as err:
+                logger.warning(
+                    "Inference on %s failed for %s (%s); falling back to cpu.",
+                    loaded.device,
+                    self.model_id,
+                    err,
+                )
+                loaded.model.to("cpu")
+                self._loaded = replace(loaded, device="cpu")
+        with loaded.torch.no_grad():
+            return loaded.model(values).logits[0]
 
     def predict_ids(self, samples: npt.NDArray[np.float32], sample_rate: int) -> list[int]:
         """Run greedy argmax CTC decoding on mono `samples` under the inference lock."""
         loaded = self.load()
         with self._infer_lock:
-            inputs = loaded.processor(samples, sampling_rate=sample_rate, return_tensors="pt")
-            with loaded.torch.no_grad():
-                logits = loaded.model(inputs.input_values).logits[0]
-            result: list[int] = loaded.torch.argmax(logits, dim=-1).tolist()
+            logits = self._forward_logits(loaded, samples, sample_rate)
+            result: list[int] = loaded.torch.argmax(logits, dim=-1).cpu().tolist()
             return result
 
     def predict_log_probs(
@@ -167,8 +202,6 @@ class Wav2Vec2ModelLoader:
         """Compute frame-level log-softmax emissions under the inference lock."""
         loaded = self.load()
         with self._infer_lock:
-            inputs = loaded.processor(samples, sampling_rate=sample_rate, return_tensors="pt")
-            with loaded.torch.no_grad():
-                logits = loaded.model(inputs.input_values).logits[0]
-                log_probs = loaded.torch.log_softmax(logits, dim=-1).cpu().numpy()
+            logits = self._forward_logits(loaded, samples, sample_rate)
+            log_probs = loaded.torch.log_softmax(logits, dim=-1).cpu().numpy()
         return np.asarray(log_probs, dtype=np.float64), loaded
