@@ -44,6 +44,8 @@ jobs:
               names = set(zf.namelist())
               assert "phoneme_toolkit/static/index.html" in names
               assert "phoneme_toolkit/static/styles.css" in names
+              assert "phoneme_toolkit/static/favicon.png" in names
+              assert "phoneme_toolkit/static/favicon.ico" in names
               for js in sorted(pathlib.Path("src/phoneme_toolkit/static/js").glob("*.js")):
                   assert f"phoneme_toolkit/static/js/{js.name}" in names, js.name
               assert not any(n.startswith("scripts/") or n.endswith("tasks.py") for n in names), "dev tasks leaked into wheel"

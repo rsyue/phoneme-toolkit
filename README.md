@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/logo.png" alt="phoneme-toolkit logo" width="220" />
+</p>
+
 # Phoneme Toolkit
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -19,8 +23,8 @@ As language evolves or domain-specific requirements become apparent, splitting i
 This `0.1.1` release ships as a local diagnostic studio and CLI for inspecting word- and phoneme-level alignments; see the [Roadmap](#roadmap) below for planned annotation and retraining workflows.
 
 <p align="center">
-  <img src="docs/images/ui-overview.png" alt="phoneme-toolkit studio showing waveform, word transcript, and aligned IPA panels" height="240" />
-  <img src="docs/images/ui-zoomed-ipa.png" alt="Zoomed millisecond timeline with acoustic phoneme alignment" height="240" />
+  <img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/ui-overview.png" alt="phoneme-toolkit studio showing waveform, word transcript, and aligned IPA panels" height="240" />
+  <img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/ui-zoomed-ipa.png" alt="Zoomed millisecond timeline with acoustic phoneme alignment" height="240" />
 </p>
 
 ## Quickstart
@@ -32,21 +36,21 @@ uv sync
 uv run phoneme-toolkit
 ```
 
-This starts a local web server at `http://127.0.0.1:8000` and opens your browser. Pass `--host`, `--port`, or `--no-browser` to customize the server (or run `uv run phoneme-toolkit serve --help`). *(PyPI package `pip install phoneme-toolkit` coming soon.)*
+This starts a local web server at `http://127.0.0.1:8000` and opens your browser. Pass `--host`, `--port`, or `--no-browser` to customize the server (or run `uv run phoneme-toolkit serve --help`). Once published on PyPI, you can also install with `pip install phoneme-toolkit` and run `phoneme-toolkit`.
 
 1. **Record audio or add an audio file.** Choose **Backend**, **Model**, **Align**, and **Language** in the top bar. Then drag an audio file onto the upload zone, click **Browse Audio**, or click **Record** (and **Stop** when finished) to capture microphone audio. To try it right away, drag [`examples/sample.wav`](examples/sample.wav) onto the upload zone (or pick it via **Browse Audio**). Batch transcription starts automatically once the file loads or recording stops.
 
-   <p><img src="docs/images/quickstart-input.png" alt="Top bar controls and audio upload or microphone recording zone" width="640" /></p>
+   <p><img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/quickstart-input.png" alt="Top bar controls and audio upload or microphone recording zone" width="640" /></p>
 
 2. **Activate the IPA panel.** Click **IPA** in the timeline toolbar to open the **IPA Phonetic** track aligned directly beneath **Transcript** (no re-transcription required). Collapse **Transcript** to view IPA alone, or collapse **IPA Phonetic** to view text alone.
 
-   <p><img src="docs/images/quickstart-ipa-word.png" alt="IPA toolbar toggle enabled with Word G2P phonetic track aligned beneath Transcript" width="640" /></p>
+   <p><img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/quickstart-ipa-word.png" alt="IPA toolbar toggle enabled with Word G2P phonetic track aligned beneath Transcript" width="640" /></p>
 
 3. **Switch between word-level and phoneme-level IPA.** Use the dropdown in the **IPA Phonetic** panel header to switch between:
    - **Word G2P** (default, built in) — word-level IPA derived from the transcript text.
    - **Acoustic Phones** (optional extra) — phoneme-level IPA decoded directly from the audio via Wav2Vec2 CTC (`facebook/wav2vec2-xlsr-53-espeak-cv-ft`). Install it with `uv sync --extra acoustic` or `pip install 'phoneme-toolkit[acoustic]'` before switching modes.
 
-   <p><img src="docs/images/quickstart-ipa-acoustic.png" alt="IPA Phonetic header dropdown switched to Acoustic Phones showing phoneme-level spans" width="640" /></p>
+   <p><img src="https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/quickstart-ipa-acoustic.png" alt="IPA Phonetic header dropdown switched to Acoustic Phones showing phoneme-level spans" width="640" /></p>
 
 ### Timeline & panels
 
@@ -99,7 +103,6 @@ To integrate another STT model, add a member to `BackendName` in `src/phoneme_to
 ## Roadmap
 
 - **Training & RL integration:** consume exported TSV datasets with sample-level `is_wrong` masks in fine-tuning and negative-reinforcement scripts.
-- **PyPI release:** publish `phoneme-toolkit` to PyPI and switch README images to pinned release URLs ([#54](https://github.com/rsyue/phoneme-toolkit/issues/54)).
 
 ## Development
 
@@ -107,7 +110,7 @@ To integrate another STT model, add a member to `BackendName` in `src/phoneme_to
 uv run python scripts/tasks.py ci-all   # format check, lint, strict mypy, JS syntax check (needs Node.js), and pytest
 ```
 
-Available tasks in `scripts/tasks.py`: `format`, `lint`, `typecheck`, `js-check`, `test`, and `ci-all`.
+Available tasks in `scripts/tasks.py`: `format`, `lint`, `typecheck`, `js-check`, `test`, `release-check`, and `ci-all`.
 
 ## License
 

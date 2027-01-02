@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 JS_DIR = ROOT / "src" / "phoneme_toolkit" / "static" / "js"
+_REL_IMG_RE = re.compile(r"""(?:src\s*=\s*["']|!\[[^\]]*\]\()docs/images/""")
 
 
 def _run(*cmd: str) -> None:
@@ -44,6 +48,39 @@ def js_check() -> None:
         _run(node, "--check", path)
 
 
+def check_release_readiness(root: Path, expected_tag: str | None = None) -> list[str]:
+    """Return a list of PyPI release readiness problems under `root` (empty when clean)."""
+    errors: list[str] = []
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    version = str(pyproject["project"]["version"])
+    if expected_tag is not None:
+        clean_tag = expected_tag.strip()
+        if clean_tag and clean_tag != f"v{version}":
+            errors.append(f"Tag {clean_tag!r} does not match pyproject.toml version v{version}.")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    if _REL_IMG_RE.search(readme):
+        errors.append("README.md contains relative docs/images/ URLs; use raw GitHub URLs.")
+    changelog_path = root / "CHANGELOG.md"
+    if not changelog_path.is_file():
+        errors.append("CHANGELOG.md is missing.")
+    elif version not in changelog_path.read_text(encoding="utf-8"):
+        errors.append(f"CHANGELOG.md does not mention version {version}.")
+    for asset in ("favicon.png", "favicon.ico"):
+        if not (root / "src" / "phoneme_toolkit" / "static" / asset).is_file():
+            errors.append(f"Missing static brand asset: {asset}.")
+    return errors
+
+
+def release_check() -> None:
+    tag = os.environ.get("RELEASE_TAG") or None
+    errors = check_release_readiness(ROOT, expected_tag=tag)
+    if errors:
+        for err in errors:
+            print(f"Error: {err}", file=sys.stderr)
+        sys.exit(1)
+    print("Release readiness checks passed.")
+
+
 def test() -> None:
     _run("pytest")
 
@@ -62,6 +99,7 @@ _TASKS: dict[str, Callable[[], None]] = {
     "typecheck": typecheck,
     "js-check": js_check,
     "test": test,
+    "release-check": release_check,
     "ci-all": ci_all,
 }
 
