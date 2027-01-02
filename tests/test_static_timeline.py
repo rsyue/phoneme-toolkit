@@ -202,7 +202,7 @@ def test_static_js_state_helpers() -> None:
             "assert.equal(store.modifiedCount(), 0);",
             "assert.equal(store.getAnnotatedIpa()[0].linkedModified, false);",
             "store.editIpa(1, 'wɜld'); assert.equal(store.getAnnotatedWords()[1].linkedModified, true);",
-            "store.clearIpaEdits(); assert.equal(store.modifiedCount(), 0);",
+            "assert.equal(store.clearIpa(), true); assert.equal(store.clearIpa(), false); assert.equal(store.modifiedCount(), 0);",
             "store.editWord(0, 'hi'); store.resetEdits(); assert.equal(store.modifiedCount(), 0);",
             "store.editWord(0, 'hi'); store.reset(); assert.equal(store.getAnnotatedWords().length, 0);",
         ]
@@ -214,7 +214,8 @@ def test_annotation_store_and_editor_lifecycle() -> None:
     """Verify AnnotationStore edge invariants and InlineSpanEditor lifecycle in Node."""
     js_dir = Path(__file__).resolve().parents[1] / "src/phoneme_toolkit/static/js"
     urls = {
-        k: json.dumps((js_dir / f"{k}.js").as_uri()) for k in ("annotations", "editor", "timeline")
+        k: json.dumps((js_dir / f"{k}.js").as_uri())
+        for k in ("annotations", "editor", "timeline", "waveform_panel")
     }
     script = "\n".join(
         [
@@ -222,6 +223,7 @@ def test_annotation_store_and_editor_lifecycle() -> None:
             f"import {{ AnnotationStore, findTokenAtTime, spansOverlap }} from {urls['annotations']};",
             f"import {{ InlineSpanEditor }} from {urls['editor']};",
             f"import {{ TimelineState }} from {urls['timeline']};",
+            f"import {{ renderWaveform }} from {urls['waveform_panel']};",
             "// spansOverlap & findTokenAtTime edge cases",
             "assert.equal(spansOverlap(0, 0.5, 0.5, 1.0), false);",
             "assert.equal(spansOverlap(0, 0.5 + 1e-7, 0.5, 1.0), false);",
@@ -299,6 +301,24 @@ def test_annotation_store_and_editor_lifecycle() -> None:
             "canvasEm.emit('dblclick', mkEvt(50)); inp = created.at(-1); inp.value = 'gamma';",
             "triggerBlurOnRemove = true; inp.emit('blur'); triggerBlurOnRemove = false;",
             "assert.equal(editor.isOpen, false); assert.deepEqual(commits, [[0, 'beta'], [0, 'gamma']]);",
+            "// IME Enter composition & zero-width canvas guards",
+            "canvasEm.emit('dblclick', mkEvt(50)); inp = created.at(-1); inp.value = 'pinyin';",
+            "inp.emit('keydown', { key: 'Enter', isComposing: true, preventDefault() {}, stopPropagation() {} });",
+            "assert.equal(editor.isOpen, true); assert.equal(commits.length, 2);",
+            "inp.emit('keydown', { key: 'Enter', keyCode: 229, preventDefault() {}, stopPropagation() {} });",
+            "assert.equal(editor.isOpen, true); assert.equal(commits.length, 2);",
+            "editor.close(false);",
+            "canvas.getBoundingClientRect = () => ({ left: 0, width: 0 });",
+            "canvasEm.emit('dblclick', mkEvt(50)); assert.equal(editor.isOpen, false);",
+            "// renderWaveform reuses spansOverlap EPS tolerance",
+            "const rectColors = [];",
+            "const mockCtx = { fillStyle: '', strokeStyle: '', lineWidth: 1, fillRect(_x, _y, _w, _h) { rectColors.push(this.fillStyle); }, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, setTransform() {} };",
+            "const wfCanvas = { width: 0, height: 0, clientWidth: 200, style: {}, getContext: () => mockCtx };",
+            "globalThis.window = { devicePixelRatio: 1 };",
+            "const wfTl = new TimelineState(); wfTl.setDuration(1.0, 200);",
+            "renderWaveform(wfCanvas, [0.5, 0.5], wfTl, 0.5, [{ start: 0.5, end: 1.0 }]);",
+            "assert.ok(rectColors.includes('#4f8cff') && rectColors.includes('#ff5c6c'));",
+            "assert.equal(rectColors.filter((c) => c === '#ff5c6c').length, 1);",
         ]
     )
     _run_node_module(script)

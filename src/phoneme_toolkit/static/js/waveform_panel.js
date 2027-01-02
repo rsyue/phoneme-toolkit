@@ -1,10 +1,8 @@
+import { spansOverlap } from "./annotations.js";
 import { sizeCanvas } from "./timeline.js";
 
 function timeOverlapsAny(start, end, ranges) {
-  for (const r of ranges) {
-    if (start < r.end && r.start < end) return true;
-  }
-  return false;
+  return ranges.some((r) => spansOverlap(start, end, r.start, r.end));
 }
 
 export function renderWaveform(canvas, peaks, timeline, bucketDurationS = 0, modifiedRanges = []) {

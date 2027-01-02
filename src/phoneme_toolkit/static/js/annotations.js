@@ -76,11 +76,12 @@ export class AnnotationStore {
     this._emit();
   }
 
-  /** Remove all IPA entries and edits (for example when switching IPA mode or hiding the panel). */
-  clearIpaEdits() {
-    if (!this._ipa.length) return;
+  /** Remove all IPA entries and edits; returns true when entries were cleared. */
+  clearIpa() {
+    if (!this._ipa.length) return false;
     this._ipa = [];
     this._emit();
+    return true;
   }
 
   /** Revert every word and IPA edit back to its original transcription. */
@@ -110,9 +111,8 @@ export class AnnotationStore {
     this._emit();
   }
 
-  /** Update a word span's text; reverts `isModified` when restored to the original text. */
-  editWord(index, value) {
-    const entry = this._words[index];
+  _editEntry(list, index, value) {
+    const entry = list[index];
     if (!entry) return false;
     const next = String(value);
     const modified = next.trim() !== entry.original.trim();
@@ -124,18 +124,14 @@ export class AnnotationStore {
     return true;
   }
 
+  /** Update a word span's text; reverts `isModified` when restored to the original text. */
+  editWord(index, value) {
+    return this._editEntry(this._words, index, value);
+  }
+
   /** Update an IPA span's text; reverts `isModified` when restored to the original IPA. */
   editIpa(index, value) {
-    const entry = this._ipa[index];
-    if (!entry) return false;
-    const next = String(value);
-    const modified = next.trim() !== entry.original.trim();
-    const nextVal = modified ? next : entry.original;
-    if (entry.edited === nextVal && entry.isModified === modified) return false;
-    entry.edited = nextVal;
-    entry.isModified = modified;
-    this._emit();
-    return true;
+    return this._editEntry(this._ipa, index, value);
   }
 
   /** Count total modified word and IPA spans. */

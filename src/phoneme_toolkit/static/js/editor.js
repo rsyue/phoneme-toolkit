@@ -41,6 +41,7 @@ export class InlineSpanEditor {
   _handleDoubleClick(event) {
     if (this._timeline.duration <= 0) return;
     const rect = this._canvas.getBoundingClientRect();
+    if (rect.width <= 0) return;
     const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
     const tokens = this._getTokens();
     const index = findTokenAtTime(tokens, this._timeline.xToTime(x));
@@ -66,6 +67,7 @@ export class InlineSpanEditor {
     input.style.width = `${widthPx}px`;
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
+        if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
         e.stopPropagation();
         this.close(true);
