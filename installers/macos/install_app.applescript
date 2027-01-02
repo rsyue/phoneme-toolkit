@@ -80,11 +80,13 @@ chmod +x " & qDir & "/launch.command"
 
   set desktopApp to POSIX path of (path to desktop folder) & "Phoneme Toolkit.app"
   set qDesktopApp to quoted form of desktopApp
-  set launchCmd to "do shell script \"open -a Terminal \" & quoted form of " & quoted form of (installDir & "/launch.command")
+  set qLaunchTarget to quoted form of (installDir & "/launch.command")
+  set launchScript to "set target to do shell script \"cat \" & quoted form of (POSIX path of (path to me) & \"Contents/Resources/launch_path\")" & linefeed & "do shell script \"open -a Terminal \" & quoted form of target"
   try
     do shell script "rm -rf " & qDesktopApp & "
-osacompile -o " & qDesktopApp & " -e " & quoted form of launchCmd & "
+osacompile -o " & qDesktopApp & " -e " & quoted form of launchScript & "
 mkdir -p " & qDesktopApp & "/Contents/Resources
+printf '%s' " & qLaunchTarget & " > " & qDesktopApp & "/Contents/Resources/launch_path
 cp " & qIcon & " " & qDesktopApp & "/Contents/Resources/applet.icns"
   on error errMsg
     display dialog "Installed Phoneme Toolkit, but could not create the Desktop shortcut:" & return & errMsg ¬

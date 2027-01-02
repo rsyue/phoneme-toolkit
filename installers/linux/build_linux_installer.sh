@@ -27,7 +27,7 @@ EXTRACT_DIR="$(mktemp -d)"
 trap 'rm -rf "$EXTRACT_DIR"' EXIT
 LINE_NO="$(awk '/^__ARCHIVE_BELOW__$/ { print NR + 1; exit 0; }' "$0")"
 tail -n +"$LINE_NO" "$0" | base64 -d | tar -xz -C "$EXTRACT_DIR"
-PHONEME_TOOLKIT_ASSET_DIR="$EXTRACT_DIR" exec bash "$EXTRACT_DIR/install-phoneme-toolkit.sh" "$@"
+PHONEME_TOOLKIT_ASSET_DIR="$EXTRACT_DIR" bash "$EXTRACT_DIR/install-phoneme-toolkit.sh" "$@"
 __ARCHIVE_BELOW__
 HEADER
 base64 < "$ARCHIVE_PATH" >> "$OUT_FILE"
