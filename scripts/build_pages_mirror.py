@@ -5,17 +5,16 @@ from __future__ import annotations
 import argparse
 import html
 import re
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = ROOT / "dist" / "pages" / "index.html"
 REPO_BLOB_BASE = "https://github.com/rsyue/phoneme-toolkit/blob/main/"
+REPO_RAW_BASE = "https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/"
 PAGES_URL = "https://rsyue.github.io/phoneme-toolkit/"
-LOGO_URL = "https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/docs/images/logo.png"
-FAVICON_URL = (
-    "https://raw.githubusercontent.com/rsyue/phoneme-toolkit/main/src/phoneme_toolkit/static/"
-    "favicon.png"
-)
+LOGO_URL = f"{REPO_RAW_BASE}docs/images/logo.png"
+FAVICON_URL = f"{REPO_RAW_BASE}src/phoneme_toolkit/static/favicon.png"
 
 _BADGE_RE = re.compile(r"\[!\[([^\]]*)\]\(([^)]+)\)\]\(([^)]+)\)")
 _LINK_RE = re.compile(r"(!?)\[([^\]]+)\]\(([^)]+)\)")
@@ -25,6 +24,8 @@ _ORDERED_RE = re.compile(r"^(\d+)\.\s+(.*)$")
 _CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
+_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*):")
+_SAFE_DATA_IMG_RE = re.compile(r"^data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$", re.I)
 
 _PAGE_STYLE = """
 :root { color-scheme: dark light; --bg: #0f1115; --fg: #e6e9ef; --muted: #98a2b3; --card: #171a21; --border: #2a303c; --accent: #4f8cff; }
@@ -39,6 +40,7 @@ h2 { border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 img { max-width: 100%; height: auto; border-radius: 6px; }
+img[alt*="logo" i] { background: #ffffff; padding: 10px; border-radius: 12px; }
 code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.9em; background: var(--card); padding: 0.15em 0.35em; border-radius: 4px; }
 pre { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; }
 pre code { background: none; padding: 0; }
@@ -51,20 +53,37 @@ def slugify_heading(text: str) -> str:
 
 
 def rewrite_url(url: str, *, repo_base: str = REPO_BLOB_BASE) -> str:
-    """Rewrite relative repository paths to GitHub blob URLs while keeping anchors/absolute URLs."""
+    """Rewrite relative repository paths to GitHub URLs and neutralize unsafe schemes."""
     stripped = url.strip()
-    if not stripped or stripped.startswith(("#", "http://", "https://", "mailto:", "data:")):
+    if not stripped or stripped.startswith("#"):
         return stripped
-    return f"{repo_base.rstrip('/')}/{stripped.lstrip('./')}"
+    scheme_match = _SCHEME_RE.match(stripped)
+    if scheme_match:
+        scheme = scheme_match.group(1).lower()
+        if scheme in {"http", "https", "mailto"}:
+            return stripped
+        if scheme == "data" and _SAFE_DATA_IMG_RE.match(stripped):
+            return stripped
+        return "#"
+    if stripped.startswith("//"):
+        return "#"
+    relative = stripped
+    while relative.startswith("./"):
+        relative = relative.removeprefix("./")
+    if relative.startswith("/"):
+        return "#"
+    return f"{repo_base.rstrip('/')}/{relative}"
 
 
 def _rewrite_html_attrs(block: str, repo_base: str) -> str:
-    return _HTML_HREF_RE.sub(
-        lambda m: (
-            f'{m.group(1)}="{html.escape(rewrite_url(m.group(2), repo_base=repo_base), quote=True)}"'
-        ),
-        block,
-    )
+    def replace(match: re.Match[str]) -> str:
+        attr = match.group(1)
+        raw_url = html.unescape(match.group(2))
+        base = REPO_RAW_BASE if attr == "src" else repo_base
+        safe = html.escape(rewrite_url(raw_url, repo_base=base), quote=True)
+        return f'{attr}="{safe}"'
+
+    return _HTML_HREF_RE.sub(replace, block)
 
 
 def _format_inline(text: str, repo_base: str) -> str:
@@ -81,7 +100,8 @@ def _format_inline(text: str, repo_base: str) -> str:
 
     def replace_link(match: re.Match[str]) -> str:
         bang, label, raw_url = match.group(1), match.group(2), html.unescape(match.group(3))
-        target = html.escape(rewrite_url(raw_url, repo_base=repo_base), quote=True)
+        base = REPO_RAW_BASE if bang else repo_base
+        target = html.escape(rewrite_url(raw_url, repo_base=base), quote=True)
         if bang:
             return stash(f'<img src="{target}" alt="{html.escape(label, quote=True)}" />')
         return stash(f'<a href="{target}">{label}</a>')
@@ -89,7 +109,7 @@ def _format_inline(text: str, repo_base: str) -> str:
     def replace_badge(match: re.Match[str]) -> str:
         alt = html.escape(match.group(1), quote=True)
         img_url = html.escape(
-            rewrite_url(html.unescape(match.group(2)), repo_base=repo_base), quote=True
+            rewrite_url(html.unescape(match.group(2)), repo_base=REPO_RAW_BASE), quote=True
         )
         link_url = html.escape(
             rewrite_url(html.unescape(match.group(3)), repo_base=repo_base), quote=True
@@ -107,12 +127,41 @@ def _format_inline(text: str, repo_base: str) -> str:
     return out
 
 
+def _render_list_items(
+    items: list[tuple[int, str]],
+    repo_base: str,
+) -> list[str]:
+    rendered: list[str] = []
+    idx = 0
+    base_indent = items[0][0]
+    while idx < len(items):
+        indent, text = items[idx]
+        if indent > base_indent:
+            sub_start = idx
+            while idx < len(items) and items[idx][0] > base_indent:
+                idx += 1
+            nested_html = "\n".join(_render_list_items(items[sub_start:idx], repo_base))
+            nested_block = f"<ul>\n{nested_html}\n  </ul>"
+            if rendered:
+                rendered[-1] = f"{rendered[-1][:-5]}\n  {nested_block}\n  </li>"
+            else:
+                rendered.append(f"  <li>{nested_block}</li>")
+            continue
+        rendered.append(f"  <li>{_format_inline(text, repo_base)}</li>")
+        idx += 1
+    return rendered
+
+
 def _flush_list(
-    kind: str | None, items: list[str], out: list[str], repo_base: str, start: int = 1
+    kind: str | None,
+    items: list[tuple[int, str]],
+    out: list[str],
+    repo_base: str,
+    start: int = 1,
 ) -> None:
     if not kind or not items:
         return
-    inner = "\n".join(f"  <li>{_format_inline(item, repo_base)}</li>" for item in items)
+    inner = "\n".join(_render_list_items(items, repo_base))
     open_tag = f'<ol start="{start}">' if kind == "ol" and start != 1 else f"<{kind}>"
     out.append(f"{open_tag}\n{inner}\n</{kind}>")
     items.clear()
@@ -129,7 +178,7 @@ def _flush_paragraph(lines: list[str], out: list[str], repo_base: str) -> None:
 def _flush_all(
     para: list[str],
     list_kind: str | None,
-    items: list[str],
+    items: list[tuple[int, str]],
     out: list[str],
     repo_base: str,
     list_start: int = 1,
@@ -143,11 +192,16 @@ def _handle_code_fence(
 ) -> bool:
     if stripped.startswith("```"):
         cls = f' class="language-{html.escape(lang, quote=True)}"' if lang else ""
-        out.append(f"<pre><code{cls}>{html.escape(chr(10).join(lines))}</code></pre>")
+        dedented = textwrap.dedent("\n".join(lines))
+        out.append(f"<pre><code{cls}>{html.escape(dedented)}</code></pre>")
         lines.clear()
         return False
     lines.append(raw)
     return True
+
+
+def _is_html_block_line(stripped: str) -> bool:
+    return stripped.startswith(("<p>", "<p ", "<img", "</p>", "<div>", "<div ", "</div>"))
 
 
 def markdown_to_html(markdown: str, *, repo_base: str = REPO_BLOB_BASE) -> str:
@@ -156,13 +210,14 @@ def markdown_to_html(markdown: str, *, repo_base: str = REPO_BLOB_BASE) -> str:
     para: list[str] = []
     list_kind: str | None = None
     list_start = 1
-    list_items: list[str] = []
+    list_items: list[tuple[int, str]] = []
     code_lines: list[str] = []
     code_lang = ""
     in_code = False
 
     for raw in markdown.splitlines():
         stripped = raw.strip()
+        leading = len(raw) - len(raw.lstrip(" "))
         if in_code:
             in_code = _handle_code_fence(raw, stripped, code_lines, code_lang, out)
             continue
@@ -184,7 +239,7 @@ def markdown_to_html(markdown: str, *, repo_base: str = REPO_BLOB_BASE) -> str:
                 f'<h{lvl} id="{slugify_heading(title)}">{_format_inline(title, repo_base)}</h{lvl}>'
             )
             continue
-        if stripped.startswith(("<p>", "<p ", "<img", "</p>", "<div>", "<div ", "</div>")):
+        if _is_html_block_line(stripped):
             _flush_all(para, list_kind, list_items, out, repo_base, list_start)
             list_kind = None
             out.append(_rewrite_html_attrs(stripped, repo_base))
@@ -193,14 +248,17 @@ def markdown_to_html(markdown: str, *, repo_base: str = REPO_BLOB_BASE) -> str:
         if stripped.startswith("- ") or ordered:
             _flush_paragraph(para, out, repo_base)
             next_kind = "ol" if ordered else "ul"
-            if list_kind != next_kind:
+            if list_kind != next_kind and not (
+                list_kind == "ul" and next_kind == "ul" and leading > 0
+            ):
                 _flush_list(list_kind, list_items, out, repo_base, start=list_start)
                 list_kind = next_kind
                 list_start = int(ordered.group(1)) if ordered else 1
-            list_items.append(ordered.group(2) if ordered else stripped[2:])
+            list_items.append((leading, ordered.group(2) if ordered else stripped[2:]))
             continue
         if list_kind is not None:
-            list_items[-1] = f"{list_items[-1]} {stripped}"
+            prev_ind, prev_txt = list_items[-1]
+            list_items[-1] = (prev_ind, f"{prev_txt} {stripped}")
         else:
             para.append(stripped)
 
