@@ -50,4 +50,7 @@ def test_build_page_renders_real_readme_without_relative_repo_links() -> None:
     assert 'href="LICENSE"' not in page
     assert 'href="examples/sample.wav"' not in page
     assert 'src="docs/images/' not in page
+    assert "\x00" not in page
+    assert "![License:" not in page
+    assert '<ol start="2">' in page and '<ol start="3">' in page
     assert '<h2 id="quickstart">Quickstart</h2>' in page

@@ -17,10 +17,11 @@ FAVICON_URL = (
     "favicon.png"
 )
 
+_BADGE_RE = re.compile(r"\[!\[([^\]]*)\]\(([^)]+)\)\]\(([^)]+)\)")
 _LINK_RE = re.compile(r"(!?)\[([^\]]+)\]\(([^)]+)\)")
 _HTML_HREF_RE = re.compile(r'(href|src)="([^"]+)"')
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
-_ORDERED_RE = re.compile(r"^\d+\.\s+(.*)$")
+_ORDERED_RE = re.compile(r"^(\d+)\.\s+(.*)$")
 _CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
@@ -85,20 +86,35 @@ def _format_inline(text: str, repo_base: str) -> str:
             return stash(f'<img src="{target}" alt="{html.escape(label, quote=True)}" />')
         return stash(f'<a href="{target}">{label}</a>')
 
+    def replace_badge(match: re.Match[str]) -> str:
+        alt = html.escape(match.group(1), quote=True)
+        img_url = html.escape(
+            rewrite_url(html.unescape(match.group(2)), repo_base=repo_base), quote=True
+        )
+        link_url = html.escape(
+            rewrite_url(html.unescape(match.group(3)), repo_base=repo_base), quote=True
+        )
+        return stash(f'<a href="{link_url}"><img src="{img_url}" alt="{alt}" /></a>')
+
     out = _CODE_SPAN_RE.sub(replace_code, escaped)
+    out = _BADGE_RE.sub(replace_badge, out)
     out = _LINK_RE.sub(replace_link, out)
     out = _BOLD_RE.sub(r"<strong>\1</strong>", out)
     out = _ITALIC_RE.sub(r"<em>\1</em>", out)
-    for token, value in placeholders.items():
+    # Restore in reverse order so nested placeholders (e.g. code inside links) expand completely.
+    for token, value in reversed(list(placeholders.items())):
         out = out.replace(token, value)
     return out
 
 
-def _flush_list(kind: str | None, items: list[str], out: list[str], repo_base: str) -> None:
+def _flush_list(
+    kind: str | None, items: list[str], out: list[str], repo_base: str, start: int = 1
+) -> None:
     if not kind or not items:
         return
     inner = "\n".join(f"  <li>{_format_inline(item, repo_base)}</li>" for item in items)
-    out.append(f"<{kind}>\n{inner}\n</{kind}>")
+    open_tag = f'<ol start="{start}">' if kind == "ol" and start != 1 else f"<{kind}>"
+    out.append(f"{open_tag}\n{inner}\n</{kind}>")
     items.clear()
 
 
@@ -111,10 +127,15 @@ def _flush_paragraph(lines: list[str], out: list[str], repo_base: str) -> None:
 
 
 def _flush_all(
-    para: list[str], list_kind: str | None, items: list[str], out: list[str], repo_base: str
+    para: list[str],
+    list_kind: str | None,
+    items: list[str],
+    out: list[str],
+    repo_base: str,
+    list_start: int = 1,
 ) -> None:
     _flush_paragraph(para, out, repo_base)
-    _flush_list(list_kind, items, out, repo_base)
+    _flush_list(list_kind, items, out, repo_base, start=list_start)
 
 
 def _handle_code_fence(
@@ -134,6 +155,7 @@ def markdown_to_html(markdown: str, *, repo_base: str = REPO_BLOB_BASE) -> str:
     out: list[str] = []
     para: list[str] = []
     list_kind: str | None = None
+    list_start = 1
     list_items: list[str] = []
     code_lines: list[str] = []
     code_lang = ""
@@ -145,16 +167,16 @@ def markdown_to_html(markdown: str, *, repo_base: str = REPO_BLOB_BASE) -> str:
             in_code = _handle_code_fence(raw, stripped, code_lines, code_lang, out)
             continue
         if stripped.startswith("```"):
-            _flush_all(para, list_kind, list_items, out, repo_base)
+            _flush_all(para, list_kind, list_items, out, repo_base, list_start)
             list_kind, code_lang, in_code = None, stripped[3:].strip(), True
             continue
         if not stripped:
-            _flush_all(para, list_kind, list_items, out, repo_base)
+            _flush_all(para, list_kind, list_items, out, repo_base, list_start)
             list_kind = None
             continue
         heading = _HEADING_RE.match(stripped)
         if heading:
-            _flush_all(para, list_kind, list_items, out, repo_base)
+            _flush_all(para, list_kind, list_items, out, repo_base, list_start)
             list_kind = None
             title = heading.group(2).strip()
             lvl = len(heading.group(1))
@@ -162,8 +184,8 @@ def markdown_to_html(markdown: str, *, repo_base: str = REPO_BLOB_BASE) -> str:
                 f'<h{lvl} id="{slugify_heading(title)}">{_format_inline(title, repo_base)}</h{lvl}>'
             )
             continue
-        if stripped.startswith(("<p", "<img", "</p>", "<div", "</div>")):
-            _flush_all(para, list_kind, list_items, out, repo_base)
+        if stripped.startswith(("<p>", "<p ", "<img", "</p>", "<div>", "<div ", "</div>")):
+            _flush_all(para, list_kind, list_items, out, repo_base, list_start)
             list_kind = None
             out.append(_rewrite_html_attrs(stripped, repo_base))
             continue
@@ -172,16 +194,17 @@ def markdown_to_html(markdown: str, *, repo_base: str = REPO_BLOB_BASE) -> str:
             _flush_paragraph(para, out, repo_base)
             next_kind = "ol" if ordered else "ul"
             if list_kind != next_kind:
-                _flush_list(list_kind, list_items, out, repo_base)
+                _flush_list(list_kind, list_items, out, repo_base, start=list_start)
                 list_kind = next_kind
-            list_items.append(ordered.group(1) if ordered else stripped[2:])
+                list_start = int(ordered.group(1)) if ordered else 1
+            list_items.append(ordered.group(2) if ordered else stripped[2:])
             continue
         if list_kind is not None:
             list_items[-1] = f"{list_items[-1]} {stripped}"
         else:
             para.append(stripped)
 
-    _flush_all(para, list_kind, list_items, out, repo_base)
+    _flush_all(para, list_kind, list_items, out, repo_base, list_start)
     return "\n\n".join(out)
 
 
