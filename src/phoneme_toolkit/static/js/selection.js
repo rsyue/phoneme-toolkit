@@ -91,9 +91,7 @@ export function attachPointerInteraction(element, timeline, selection, onSeek) {
       return;
     }
     const clickTime = timeline.xToTime(endX);
-    if (selection.hasRange() && (clickTime < selection.start || clickTime >= selection.end)) {
-      selection.clear();
-    }
+    selection.clear();
     onSeek(clickTime);
   };
 

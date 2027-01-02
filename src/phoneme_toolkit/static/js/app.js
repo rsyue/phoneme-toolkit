@@ -271,6 +271,7 @@ function applySelectionInputs() {
   }
   if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start) {
     selection.setRange(start, end, timeline.duration);
+    if (selection.hasRange()) player.seek(selection.start);
   }
   syncSelectionInputs();
 }

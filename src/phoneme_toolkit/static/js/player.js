@@ -90,9 +90,10 @@ export class PlaybackController {
     return this.audio.currentTime || 0;
   }
 
-  /** Move the playhead to `timeSec` without starting playback. */
-  seek(timeSec) {
+  /** Move the playhead to `timeSec` without starting playback (pauses if playing by default). */
+  seek(timeSec, { pause = true } = {}) {
     if (this.timeline.duration <= 0 || !Number.isFinite(timeSec)) return;
+    if (pause && !this.audio.paused) this.audio.pause();
     const clamped = Math.max(0, Math.min(this.timeline.duration, timeSec));
     this._stopAt =
       this.selection.hasRange() && clamped >= this.selection.start && clamped < this.selection.end
@@ -104,7 +105,7 @@ export class PlaybackController {
 
   seekAndPlay(timeSec) {
     if (this.timeline.duration <= 0 || !Number.isFinite(timeSec)) return;
-    this.seek(timeSec);
+    this.seek(timeSec, { pause: false });
     this.audio.play().catch(() => {});
   }
 
@@ -115,9 +116,7 @@ export class PlaybackController {
       return;
     }
     if (this.selection.hasRange()) {
-      const now = this.currentTime();
-      const target = now < this.selection.start || now >= this.selection.end ? this.selection.start : now;
-      this.seekAndPlay(target);
+      this.seekAndPlay(this.selection.start);
       return;
     }
     this._stopAt = null;
